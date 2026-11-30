@@ -68,6 +68,6 @@
     }
   },
   "dependencies": {
-    "unbash": "^4.0.2"
+    "unbash": "^4.0.12"
   }
 }

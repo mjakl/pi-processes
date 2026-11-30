@@ -9,8 +9,8 @@ importers:
   .:
     dependencies:
       unbash:
-        specifier: ^4.0.2
-        version: 4.0.2
+        specifier: ^4.0.12
+        version: 4.0.12
     devDependencies:
       '@biomejs/biome':
         specifier: ^2.3.13
@@ -1340,8 +1340,8 @@ packages:
     engines: {node: '>=14.17'}
     hasBin: true
 
-  unbash@4.0.2:
-    resolution: {integrity: sha512-8gwNZ29+0/3zmXw7ToIHZtg6wK37xnniRUdBt7B27xZxaxfgR5tGMaGHT0t0dLtBV9fXE7zurh0s6Z1DHVjfWg==}
+  unbash@4.0.12:
+    resolution: {integrity: sha512-PnKvRX+Fbxl/usVlTr/31tXIOVAH+8OdC9qaxUQcvurwEnoc3Vk/ipi2Ce8IjMxzK9byfSGdsUBjqqJGc1o5lw==}
     engines: {node: '>=14'}
 
   undici-types@7.16.0:
@@ -2752,7 +2752,7 @@ snapshots:
 
   typescript@5.9.3: {}
 
-  unbash@4.0.2: {}
+  unbash@4.0.12: {}
 
   undici-types@7.16.0: {}
 
