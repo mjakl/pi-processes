@@ -22,7 +22,7 @@ The extension does not keep a list of long-running commands; that is not decidab
 
 ## Stack
 
-- TypeScript (strict mode), pnpm 10.26.1, Biome
+- TypeScript (strict mode), pnpm (version pinned in `package.json`), Biome
 
 ## Scripts
 

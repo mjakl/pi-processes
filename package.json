@@ -52,7 +52,7 @@
     "test": "vitest run",
     "prepublishOnly": "pnpm lint && pnpm typecheck && pnpm test"
   },
-  "packageManager": "pnpm@10.26.1",
+  "packageManager": "pnpm@10.34.9",
   "peerDependenciesMeta": {
     "@earendil-works/pi-ai": {
       "optional": true
