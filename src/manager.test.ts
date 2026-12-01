@@ -1236,15 +1236,20 @@ describe("ProcessManager", () => {
 
   it("cancels readiness when the process exits first", async () => {
     const events: ManagerEvent[] = [];
-    manager.onEvent((event) => events.push(event));
+    const ended = new Promise<void>((resolve) => {
+      manager.onEvent((event) => {
+        events.push(event);
+        if (event.type === "process_ended") resolve();
+      });
+    });
     manager.start("server", "pnpm dev", process.cwd(), {
       pattern: "listening on",
       timeoutMs: 1000,
     });
 
     children[0].emit("close", 1, null);
-    await vi.advanceTimersByTimeAsync(10);
     await vi.advanceTimersByTimeAsync(1000);
+    await ended;
 
     expect(events).toContainEqual(
       expect.objectContaining({
