@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.0.0
+
+### Breaking changes
+
+- The minimum supported Pi host is now 1.0.0. If you use Pi 0.85.0 or a later 0.x release, stay on Pi Processes 2.5.0 with `pi install npm:@mjakl/pi-processes@2.5.0`.
+
 ## 2.5.0
 
 ### Changed

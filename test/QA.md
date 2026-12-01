@@ -1,4 +1,15 @@
-# Manual QA
+# QA
+
+## Packaged host smoke test
+
+On a Unix-like system with Node 22.19 or newer, run the packaged extension against the Pi 1.0.0 minimum and the current stable 1.x. Look up the npm `latest` version and pass the exact number, for example:
+
+```bash
+npm view @earendil-works/pi-coding-agent dist-tags.latest
+bash test/pi-host-smoke.sh 1.7.0
+```
+
+The script installs the npm tarball and each exact host with a generated lockfile and `npm ci` in separate temporary homes. It uses Pi's extension loader and tool runner in JSON mode, not a model: it checks detachment rejection, the bash timeout, `process start`, `process wait` for a failed exit with captured stdout and stderr, and cleanup of a live process and logs at session shutdown. Registry access is needed for installation only. This does not test the TUI or automatic delivery between turns.
 
 ## Wait and asynchronous delivery
 

@@ -380,7 +380,7 @@ export function setupBackgroundBlocker(pi: ExtensionAPI): void {
 
     if (!decision) return;
 
-    ctx.ui?.notify("Blocked detached command. Use process instead.", "warning");
+    ctx.ui.notify("Blocked detached command. Use process instead.", "warning");
 
     const bareCommand = command.replace(BACKGROUND_PATTERN, "").trim();
     const example = `process({ action: "start", name: "${decision.suggestedName}", command: ${JSON.stringify(bareCommand || command)} })`;

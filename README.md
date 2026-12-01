@@ -22,7 +22,9 @@ Coding agents often need to start dev servers, watch-mode tests, log tails, port
 
 ### Install
 
-Requires Pi 0.85.0 or newer.
+Pi Processes 3.x requires Pi 1.0.0 or newer. The wildcard npm peers identify packages supplied by Pi; they are not a host compatibility check.
+
+If you use Pi 0.85.0 through the end of the 0.x series, pin Pi Processes to [2.5.0](https://www.npmjs.com/package/@mjakl/pi-processes/v/2.5.0), the last release supporting pre-1.0 Pi: `pi install npm:@mjakl/pi-processes@2.5.0`.
 
 Install from npm:
 
@@ -227,6 +229,8 @@ pnpm typecheck
 pnpm lint
 pnpm test
 ```
+
+Development uses Pi 1.0.0 and its TypeBox version. The pnpm overrides keep Pi 1.0.0's internal packages on the same release; their original caret ranges can otherwise resolve to incompatible newer internals. See [packaged host smoke testing](test/QA.md#packaged-host-smoke-test) for the offline tool check on the minimum and current stable hosts.
 
 After dependency changes, also verify the lockfile with:
 
