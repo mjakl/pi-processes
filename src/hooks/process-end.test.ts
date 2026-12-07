@@ -56,7 +56,10 @@ function setupHarness(
     }),
     getCombinedOutput: vi.fn(async () => combinedOutput),
   } as unknown as ProcessManager;
-  const pi = { sendMessage: vi.fn() } as unknown as ExtensionAPI;
+  const pi = {
+    getActiveTools: vi.fn(() => ["bash", "process"]),
+    sendMessage: vi.fn(),
+  } as unknown as ExtensionAPI;
 
   setupProcessEndHook(pi, manager);
 
@@ -173,6 +176,20 @@ describe("setupProcessEndHook", () => {
     );
     expect(options).toEqual({ triggerTurn: true, deliverAs: "steer" });
     expect(manager.getCombinedOutput).not.toHaveBeenCalled();
+  });
+
+  it("does not notify when process is inactive at completion", async () => {
+    const { listener, pi } = setupHarness();
+    vi.mocked(pi.getActiveTools).mockReturnValue(["bash"]);
+    listener({
+      type: "process_ended",
+      info: endedProcess(),
+      triggerAgentTurn: true,
+      recentOutput: [],
+    });
+
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(pi.sendMessage).not.toHaveBeenCalled();
   });
 
   it.each([

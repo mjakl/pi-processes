@@ -47,6 +47,8 @@ async function notifyReadiness(
     { type: "process_ready" | "process_readiness_timeout" }
   >,
 ): Promise<void> {
+  if (!pi.getActiveTools().includes("process")) return;
+
   const { info, pattern } = event;
   const runtime = formatRuntime(info.startTime, info.endTime);
   const name = sanitizeLine(info.name);
@@ -97,6 +99,7 @@ async function notifyReadiness(
       : {}),
   };
 
+  if (!pi.getActiveTools().includes("process")) return;
   pi.sendMessage(
     {
       customType: MESSAGE_TYPE_PROCESS_READINESS,

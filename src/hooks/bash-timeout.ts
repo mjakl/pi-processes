@@ -19,6 +19,7 @@ export function setupBashTimeout(pi: ExtensionAPI, timeoutSeconds: number) {
 
   pi.on("tool_call", async (event) => {
     if (event.toolName !== "bash") return;
+    if (!pi.getActiveTools().includes("process")) return;
 
     const existing = event.input.timeout;
     if (typeof existing === "number" && existing > 0) return;
@@ -27,6 +28,7 @@ export function setupBashTimeout(pi: ExtensionAPI, timeoutSeconds: number) {
 
   pi.on("tool_result", async (event, ctx) => {
     if (event.toolName !== "bash" || !event.isError) return;
+    if (!pi.getActiveTools().includes("process")) return;
 
     const content = event.content;
     const last = content.at(-1);
