@@ -374,6 +374,7 @@ function commandWordsHaveDetachedExecution(
 export function setupBackgroundBlocker(pi: ExtensionAPI): void {
   pi.on("tool_call", async (event, ctx) => {
     if (event.toolName !== "bash") return;
+    if (!pi.getActiveTools().includes("process")) return;
 
     const command = String(event.input.command ?? "");
     const decision = analyzeBackgroundCommand(command);

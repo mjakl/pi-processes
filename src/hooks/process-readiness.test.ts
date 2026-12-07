@@ -32,7 +32,10 @@ function setupHarness() {
       { type: "stdout" as const, text: "Listening on :3000" },
     ]),
   } as unknown as ProcessManager;
-  const pi = { sendMessage: vi.fn() } as unknown as ExtensionAPI;
+  const pi = {
+    getActiveTools: vi.fn(() => ["bash", "process"]),
+    sendMessage: vi.fn(),
+  } as unknown as ExtensionAPI;
 
   setupProcessReadinessHook(pi, manager);
   if (!listener) throw new Error("readiness listener was not registered");
@@ -85,6 +88,21 @@ describe("setupProcessReadinessHook", () => {
     });
     expect(message?.content).toContain("was still running");
     expect(message?.content).toContain("do not poll");
+  });
+
+  it("does not notify when process is inactive at readiness timeout", async () => {
+    const { listener, manager, pi } = setupHarness();
+    vi.mocked(pi.getActiveTools).mockReturnValue(["bash"]);
+    listener({
+      type: "process_readiness_timeout",
+      info: runningProcess(),
+      pattern: "listening on",
+      timeoutSeconds: 60,
+    });
+
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(pi.sendMessage).not.toHaveBeenCalled();
+    expect(manager.getCombinedOutput).not.toHaveBeenCalled();
   });
 
   it("ignores unrelated manager events", () => {

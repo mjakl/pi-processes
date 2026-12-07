@@ -17,6 +17,8 @@ async function notifyProcessEnd(
   pi: ExtensionAPI,
   event: Extract<ManagerEvent, { type: "process_ended" }>,
 ): Promise<void> {
+  if (!pi.getActiveTools().includes("process")) return;
+
   const { info, recentOutput, completionSummaryFile, readinessPattern } = event;
   const report = await buildCompletionReport(
     info,
@@ -24,6 +26,7 @@ async function notifyProcessEnd(
     completionSummaryFile,
     readinessPattern,
   );
+  if (!pi.getActiveTools().includes("process")) return;
   pi.sendMessage(
     {
       customType: MESSAGE_TYPE_PROCESS_UPDATE,

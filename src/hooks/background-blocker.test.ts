@@ -1,8 +1,30 @@
-import { describe, expect, it } from "vitest";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { describe, expect, it, vi } from "vitest";
 import {
   analyzeBackgroundCommand,
   hasDetachedExecution,
+  setupBackgroundBlocker,
 } from "./background-blocker";
+
+it("blocks and warns about detached bash calls only while process is active", async () => {
+  const on = vi.fn();
+  const getActiveTools = vi.fn(() => ["bash", "process"]);
+  setupBackgroundBlocker({ on, getActiveTools } as unknown as ExtensionAPI);
+  const handler = on.mock.calls.find(([event]) => event === "tool_call")?.[1];
+  const event = { toolName: "bash", input: { command: "pnpm dev &" } };
+  const ctx = { ui: { notify: vi.fn() } };
+
+  getActiveTools.mockReturnValue(["bash"]);
+  expect(await handler(event, ctx)).toBeUndefined();
+  expect(ctx.ui.notify).not.toHaveBeenCalled();
+
+  getActiveTools.mockReturnValue(["bash", "process"]);
+  expect(await handler(event, ctx)).toMatchObject({
+    block: true,
+    reason: expect.stringContaining('process({ action: "start"'),
+  });
+  expect(ctx.ui.notify).toHaveBeenCalledOnce();
+});
 
 describe("analyzeBackgroundCommand", () => {
   it("blocks explicit backgrounding", () => {

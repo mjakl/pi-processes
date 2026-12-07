@@ -81,6 +81,7 @@ describe("ProcessManager (real processes)", () => {
       const notification = new Promise<string>((resolve) => {
         setupProcessEndHook(
           {
+            getActiveTools: () => ["bash", "process"],
             sendMessage: (message: { content: string }) =>
               resolve(message.content),
           } as unknown as ExtensionAPI,

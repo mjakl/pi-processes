@@ -6,7 +6,9 @@ type Handler = (event: never, ctx: unknown) => Promise<unknown>;
 
 function setupHarness(timeoutSeconds: number) {
   const handlers = new Map<string, Handler>();
+  const getActiveTools = vi.fn(() => ["bash", "process"]);
   const pi = {
+    getActiveTools,
     on: vi.fn((event: string, handler: Handler) => {
       handlers.set(event, handler);
     }),
@@ -16,6 +18,7 @@ function setupHarness(timeoutSeconds: number) {
 
   return {
     handlers,
+    getActiveTools,
     call: (
       event: string,
       payload: unknown,
@@ -43,6 +46,25 @@ describe("setupBashTimeout", () => {
     await call("tool_call", event);
 
     expect(event.input).toMatchObject({ timeout: 300 });
+  });
+
+  it("does not inject a timeout while process is inactive", async () => {
+    const { call, getActiveTools } = setupHarness(300);
+    getActiveTools.mockReturnValue(["bash"]);
+    const event = { toolName: "bash", input: { command: "pnpm dev" } };
+
+    await call("tool_call", event);
+
+    expect(event.input).not.toHaveProperty("timeout");
+  });
+
+  it("does not rewrite a timeout result while process is inactive", async () => {
+    const { call, getActiveTools } = setupHarness(300);
+    getActiveTools.mockReturnValue(["bash"]);
+    const event = timedOut(300);
+
+    expect(await call("tool_result", event)).toBeUndefined();
+    expect(event).toEqual(timedOut(300));
   });
 
   it("keeps a timeout the agent chose itself", async () => {
