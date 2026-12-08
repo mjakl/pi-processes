@@ -283,6 +283,7 @@ export class ProcessManager {
     cwd: string,
     readiness?: { pattern: string; timeoutMs: number },
     completionSummaryFile?: string,
+    env?: NodeJS.ProcessEnv,
   ): ProcessInfo {
     if (/^proc_\d+$/i.test(name.trim())) {
       throw new Error(
@@ -373,7 +374,7 @@ export class ProcessManager {
 
     let child: ReturnType<typeof spawnCommand>;
     try {
-      child = spawnCommand(command, cwd, this.getConfiguredShellPath());
+      child = spawnCommand(command, cwd, this.getConfiguredShellPath(), env);
     } catch (error) {
       void closeLogWriters().catch(() => {});
       this.removeProcessLogFiles(stdoutFile, stderrFile, combinedFile);

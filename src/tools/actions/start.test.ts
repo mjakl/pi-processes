@@ -1,5 +1,5 @@
 import { resolve } from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { ProcessInfo } from "../../constants";
 import { executeStart } from "./start";
 
@@ -42,6 +42,38 @@ describe("executeStart", () => {
     expect(result).not.toHaveProperty("terminate");
   });
 
+  it("clears unavailable session fields without changing the parent environment", () => {
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
+    vi.stubEnv("PI_SESSION_ID", "parent");
+    vi.stubEnv("PI_SESSION_FILE", "/parent/session");
+    vi.stubEnv("PI_MODEL", "parent-model");
+    vi.stubEnv("PI_REASONING_LEVEL", "high");
+    vi.stubEnv("OTHER_VAR", "preserved");
+    const manager = { start: vi.fn().mockReturnValue(fakeProcess()) };
+    executeStart(
+      { name: "env", command: "true" },
+      manager as never,
+      {
+        cwd: process.cwd(),
+        sessionManager: { getSessionId: () => "" },
+        model: { provider: "current" },
+        thinkingLevel: false,
+      } as never,
+    );
+    const env = manager.start.mock.calls[0][5];
+    expect(env).toMatchObject({
+      PI_PROVIDER: "current",
+      OTHER_VAR: "preserved",
+    });
+    expect(env).not.toHaveProperty("PI_SESSION_ID");
+    expect(env).not.toHaveProperty("PI_SESSION_FILE");
+    expect(env).not.toHaveProperty("PI_MODEL");
+    expect(env).not.toHaveProperty("PI_REASONING_LEVEL");
+    expect(process.env.PI_SESSION_ID).toBe("parent");
+  });
+
   it("arms one-shot readiness monitoring during start", () => {
     const manager = {
       start: vi.fn(() => fakeProcess()),
@@ -64,6 +96,7 @@ describe("executeStart", () => {
       process.cwd(),
       { pattern: "listening on", timeoutMs: 90_000 },
       undefined,
+      expect.any(Object),
     );
     expect(result.details.message).toContain("Readiness monitoring is armed");
     expect(result.details.message).toContain("90s");
@@ -93,6 +126,7 @@ describe("executeStart", () => {
       "/work/project",
       undefined,
       expected,
+      expect.any(Object),
     );
   });
 

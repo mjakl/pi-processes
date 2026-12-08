@@ -20,6 +20,22 @@ interface StartParams {
   completionSummaryFile?: string;
 }
 
+function resolveChildEnv(ctx: ExtensionContext): NodeJS.ProcessEnv {
+  const env = { ...process.env };
+  const sessionValues = {
+    PI_SESSION_ID: ctx.sessionManager?.getSessionId?.(),
+    PI_SESSION_FILE: ctx.sessionManager?.getSessionFile?.(),
+    PI_PROVIDER: ctx.model?.provider,
+    PI_MODEL: ctx.model?.id,
+    PI_REASONING_LEVEL: ctx.thinkingLevel,
+  };
+  for (const [key, value] of Object.entries(sessionValues)) {
+    delete env[key];
+    if (typeof value === "string" && value.length > 0) env[key] = value;
+  }
+  return env;
+}
+
 export function executeStart(
   params: StartParams,
   manager: ProcessManager,
@@ -82,6 +98,7 @@ export function executeStart(
           ? params.completionSummaryFile
           : resolve(ctx.cwd, params.completionSummaryFile)
         : undefined,
+      resolveChildEnv(ctx),
     );
     if (proc.pid <= 0 || proc.status !== "running") {
       const message = "Failed to start process: process exited during startup";

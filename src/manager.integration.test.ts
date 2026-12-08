@@ -2,7 +2,7 @@ import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { describe, expect, it } from "vitest";
+import { assert, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { ManagerEvent } from "./constants";
 import { setupProcessEndHook } from "./hooks/process-end";
 import { ProcessManager } from "./manager";
@@ -12,6 +12,68 @@ import { executeWait } from "./tools/actions/wait";
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 describe("ProcessManager (real processes)", () => {
+  it.each([
+    {
+      scenario: "current session",
+      ctx: {
+        sessionManager: {
+          getSessionId: () => "current-id",
+          getSessionFile: () => "/current session/file.jsonl",
+        },
+        model: { provider: "current-provider", id: "current-model" },
+        thinkingLevel: "high",
+      },
+      expected: [
+        "current-id",
+        "/current session/file.jsonl",
+        "current-provider",
+        "current-model",
+        "high",
+      ],
+    },
+    {
+      scenario: "missing session fields",
+      ctx: {},
+      expected: ["unset", "unset", "unset", "unset", "unset"],
+    },
+  ])("starts the child with $scenario instead of inherited Pi values", async ({
+    ctx,
+    expected,
+  }) => {
+    const keys = [
+      "PI_SESSION_ID",
+      "PI_SESSION_FILE",
+      "PI_PROVIDER",
+      "PI_MODEL",
+      "PI_REASONING_LEVEL",
+    ];
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
+    for (const key of keys) vi.stubEnv(key, "stale");
+    const manager = new ProcessManager();
+    try {
+      const started = executeStart(
+        {
+          name: "env-probe",
+          command: `for key in ${keys.join(" ")}; do echo "\${!key-unset}"; done`,
+        },
+        manager,
+        { cwd: process.cwd(), ...ctx } as never,
+      );
+      const proc = started.details.process;
+      assert(proc, started.details.message);
+      expect(
+        await manager.waitFor(proc.id, { until: "exit", timeoutMs: 5000 }),
+      ).toMatchObject({ reason: "exited", info: { success: true } });
+      expect((await manager.readAgentOutput(proc.id, 100))?.stdout).toEqual(
+        expected,
+      );
+    } finally {
+      manager.cleanup();
+    }
+  });
+
   it("waits for a pattern, then for exit, and reads output incrementally", async () => {
     const manager = new ProcessManager();
     try {
