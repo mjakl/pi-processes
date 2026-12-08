@@ -51,6 +51,7 @@ export function spawnCommand(
   command: string,
   cwd: string,
   configuredShell?: string,
+  env: NodeJS.ProcessEnv = process.env,
 ): ChildProcess {
   const shellExecutable = resolveShellExecutable({
     configuredShell,
@@ -59,7 +60,7 @@ export function spawnCommand(
 
   return spawn(shellExecutable, ["-lc", command], {
     cwd,
-    env: process.env,
+    env,
     stdio: ["ignore", "pipe", "pipe"],
     detached: true,
   });

@@ -157,6 +157,7 @@ describe("process tool contract", () => {
       "/work/project",
       undefined,
       "/work/project/summary.txt",
+      expect.any(Object),
     );
   });
 
@@ -292,6 +293,7 @@ describe("process tool contract", () => {
       process.cwd(),
       { pattern: "listening on", timeoutMs: 30_000 },
       undefined,
+      expect.any(Object),
     );
   });
 
