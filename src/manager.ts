@@ -286,7 +286,7 @@ export class ProcessManager {
   ): ProcessInfo {
     if (/^proc_\d+$/i.test(name.trim())) {
       throw new Error(
-        `Names matching proc_<digits> are reserved for process IDs; choose a different name`,
+        'Names matching proc_<digits> (ignoring case and surrounding spaces) are reserved for process IDs; choose a friendly name such as "backend-dev".',
       );
     }
     const live = [...this.processes.values()].filter((process) =>

@@ -84,22 +84,21 @@ const OPTIONAL_PARAMS: OptionalParam[] = [
 
 function createProcessesParams() {
   const actionDescription =
-    "Action: start (run command), wait (block until exit, matching output, or timeout), list (show all), output (read new output), logs (get log file paths), kill (terminate or force-kill), clear (remove finished)";
+    "start: launch; wait: block; list: show records; output: read new output; logs: get paths; kill: stop; clear: remove finished records.";
 
   return Type.Object(
     {
       action: StringEnum(PROCESS_ACTIONS, { description: actionDescription }),
       command: Type.Optional(
         Type.String({
-          description: "Command to run (required for start)",
+          description: "For start (required): foreground shell command.",
           minLength: 1,
           maxLength: 20_000,
         }),
       ),
       name: Type.Optional(
         Type.String({
-          description:
-            "Friendly name for the process (required for start, e.g. 'backend-dev'). Trimmed proc_<digits> names are reserved, ignoring case.",
+          description: "For start (required): friendly process name.",
           minLength: 1,
           maxLength: 120,
         }),
@@ -107,35 +106,34 @@ function createProcessesParams() {
       id: Type.Optional(
         Type.String({
           description:
-            "Exact process ID or exact friendly name to match (required for wait/output/kill/logs).",
+            "For wait/output/logs/kill (required): exact ID or name.",
           minLength: 1,
           maxLength: 120,
         }),
       ),
       force: Type.Optional(
         Type.Boolean({
-          description:
-            "Force-kill the process with SIGKILL for kill action. Use after a normal terminate times out, or when you need an immediate hard stop.",
+          description: "For kill: send SIGKILL instead of SIGTERM.",
         }),
       ),
 
       until: Type.Optional(
         StringEnum(WAIT_UNTIL, {
           description:
-            "For wait only. 'exit' (default) blocks until the process ends; 'output' blocks until its output contains 'pattern'.",
+            "For wait: stop waiting on exit (default) or matching output.",
         }),
       ),
       pattern: Type.Optional(
         Type.String({
           description:
-            "For wait with until='output'. Text to match as a case-insensitive substring.",
+            "For wait until='output' (required): case-insensitive substring.",
           minLength: 1,
           maxLength: 200,
         }),
       ),
       timeoutSeconds: Type.Optional(
         Type.Integer({
-          description: `For wait only. How long to block (default ${DEFAULT_WAIT_SECONDS}, max ${MAX_WAIT_SECONDS}).`,
+          description: `For wait: seconds to block (default ${DEFAULT_WAIT_SECONDS}).`,
           minimum: 1,
           maximum: MAX_WAIT_SECONDS,
         }),
@@ -144,14 +142,14 @@ function createProcessesParams() {
       readyPattern: Type.Optional(
         Type.String({
           description:
-            "For start only. One-shot case-insensitive output substring that triggers an automatic readiness notification without blocking the agent.",
+            "For start: case-insensitive output substring for a one-time readiness notification.",
           minLength: 1,
           maxLength: 200,
         }),
       ),
       readyTimeoutSeconds: Type.Optional(
         Type.Integer({
-          description: `For start with readyPattern only. Trigger a readiness-timeout notification after this many seconds (default ${DEFAULT_READY_TIMEOUT_SECONDS}, max ${MAX_READY_TIMEOUT_SECONDS}). The process keeps running.`,
+          description: `For start with readyPattern: seconds before a timeout notification (default ${DEFAULT_READY_TIMEOUT_SECONDS}), not a process deadline.`,
           minimum: 1,
           maximum: MAX_READY_TIMEOUT_SECONDS,
         }),
@@ -159,7 +157,7 @@ function createProcessesParams() {
       completionSummaryFile: Type.Optional(
         Type.String({
           description:
-            "For start only. Use this caller-owned UTF-8 file in completion reports from wait or automatic notification. Read once per report, only after the process ends. Relative paths resolve from the process working directory.",
+            "For start: UTF-8 file for completion reports (relative to process cwd or absolute).",
           minLength: 1,
         }),
       ),
@@ -188,7 +186,12 @@ function validateParams(params: ProcessesParamsType): void {
   const allowed = ALLOWED_PARAMS[params.action];
   for (const field of OPTIONAL_PARAMS) {
     if (params[field] !== undefined && !allowed.has(field)) {
-      throw new Error(`Parameter "${field}" is not valid for ${params.action}`);
+      const validActions = PROCESS_ACTIONS.filter((action) =>
+        ALLOWED_PARAMS[action].has(field),
+      );
+      throw new Error(
+        `Parameter "${field}" is not valid for ${params.action}; use it only with ${validActions.join("/")}`,
+      );
     }
   }
 
@@ -301,26 +304,8 @@ export function setupProcessesTools(
   pi.registerTool<typeof ProcessesParams, ProcessesDetails>({
     name: "process",
     label: "Process",
-    description: `Run commands as supervised background processes instead of waiting for them in bash.
-
-Use 'start' for servers, watchers, builds, full test runs, installs, migrations, benchmarks,
-and anything else that may block. Keep bash for commands that finish in seconds.
-
-Never poll managed processes with process list, process output, or process logs.
-In long-lived TUI and RPC sessions, managed processes notify you automatically when they end. Use readyPattern on start for one-shot, non-blocking readiness notifications. Normally, if no independent work remains after start, give a short status update and end your turn; the automatic notification will resume you.
-Use process wait for explicit run-to-completion work or required completion or readiness results before this run ends, including before ending a print or JSON run. Wait is available in every mode. A wait timeout leaves the process running; wait again if the result is still required. Keep individual waits within your available execution time, including any caller inactivity limit.
-Completion reports from wait and notifications use the same summary or recent output; a failed command remains a failed command even when wait succeeds.
-
-Actions:
-- start: name + command, with optional readyPattern, readyTimeoutSeconds, and completionSummaryFile. Names matching proc_<digits> are reserved, ignoring case and surrounding whitespace. The command must stay in the foreground, including through package executors; never use &,
-  nohup, setsid, or daemon/detach flags.
-- wait: block until exit, matching output, or timeout. A timeout leaves the process running. A delivered output wait replaces the readiness notification only for the same case-insensitive marker.
-- output: read output not seen before. It is for inspection, not polling.
-- logs: get retained log paths. list: show all retained records (at most 32), newest first. kill: stop work. clear: drop finished records.
-
-Wait content is capped at 50 KiB including notices, with separately bounded detail previews. Logs retain at most 5 MiB per file; rotation discards older output. Output and waits report gaps when unread bytes were discarded, so a missed pattern may have appeared in discarded output.
-
-Processes stop when the session ends.`,
+    description: `Run supervised background processes. Use start for long or blocking commands; use bash for quick ones. Commands must stay in the foreground: no &, nohup, setsid, or detach flags. Processes stop when the session ends.
+Never poll with list/output/logs. Interactive and RPC sessions notify you automatically on exit or a readyPattern match. End your turn if no other work remains. Use wait when you need completion or matching output before continuing or ending a run, including print/JSON runs. A wait timeout leaves the process running.`,
     promptSnippet:
       "Run and supervise servers, watchers, builds, and tests with asynchronous notifications or explicit waiting",
     executionMode: "sequential",

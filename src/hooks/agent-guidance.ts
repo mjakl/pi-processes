@@ -20,6 +20,13 @@ export function setupAgentGuidance(pi: ExtensionAPI) {
     if (missing.length === 0) return;
 
     const guidance = missing.map((guideline) => `- ${guideline}`).join("\n");
+    const sections = event.systemPromptOptions?.sections;
+    if (sections) {
+      sections.processes = guidance;
+      return;
+    }
+
+    // Hosts without structured sections need the rendered prompt instead.
     return {
       systemPrompt: `${event.systemPrompt}\n\nBackground processes:\n${guidance}`,
     };

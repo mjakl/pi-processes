@@ -5,7 +5,6 @@
  */
 export function getPromptGuidelines(): string[] {
   return [
-    "Use process instead of bash for long-running or blocking commands: servers, watchers, log tails, builds, test suites, and installs. If duration is uncertain, use process.",
-    "Never poll with process list, process output, or process logs; follow the process tool's notification and wait guidance.",
+    "Use process instead of bash for servers, watchers, builds, test suites, installs, or if duration is unclear. Never poll with list/output/logs; use automatic notifications or wait.",
   ];
 }

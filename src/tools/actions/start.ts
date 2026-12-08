@@ -52,7 +52,7 @@ export function executeStart(
     hasDetachedExecution(params.command)
   ) {
     const message =
-      "Process commands must stay in the foreground; remove &, nohup, setsid, or other daemonizing wrappers.";
+      "Process commands must stay in the foreground; remove &, nohup, setsid, detach flags, or other daemonizing wrappers.";
     return {
       content: [{ type: "text", text: message }],
       details: {
