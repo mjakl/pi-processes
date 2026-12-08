@@ -757,7 +757,7 @@ describe("ProcessManager", () => {
     const database = manager.start("database", "sleep 30", process.cwd());
     const before = readdirSync(dirname(database.stdoutFile));
     expect(() => manager.start(name, "sleep 30", process.cwd())).toThrow(
-      /reserved.*choose a different name/i,
+      /proc_<digits>.*reserved for process IDs.*choose a friendly name/i,
     );
     expect(mocks.spawnCommand).toHaveBeenCalledTimes(1);
     expect(readdirSync(dirname(database.stdoutFile))).toEqual(before);

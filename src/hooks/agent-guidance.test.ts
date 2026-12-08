@@ -20,7 +20,10 @@ function setupHarness(defaultWait = false) {
   let activeTools = ["bash", "process"];
   let handler:
     | ((
-        event: { systemPrompt: string },
+        event: {
+          systemPrompt: string;
+          systemPromptOptions?: { sections: Record<string, string> };
+        },
         ctx: { mode: Mode },
       ) => Promise<{ systemPrompt?: string } | undefined>)
     | undefined;
@@ -84,14 +87,19 @@ describe("process prompt composition", () => {
       }
       expect(composed.systemPrompt).toContain("instead of bash");
       expect(composed.systemPrompt).toContain("Never poll");
-      if (!custom) expect(composed.result).toBeUndefined();
+      if (custom) {
+        // Legacy host: without sections, append to the existing prompt.
+        expect(composed.result?.systemPrompt).toMatch(/^Custom agent prompt\./);
+      } else {
+        expect(composed.result).toBeUndefined();
+      }
 
       // These contracts must remain reachable without restoring them into
       // custom prompts or duplicating them in Pi's default guidelines.
       for (const contract of [
-        "end your turn",
-        "before ending a print or JSON run",
-        "caller inactivity limit",
+        "End your turn",
+        "print/JSON runs",
+        "A wait timeout leaves the process running",
       ]) {
         expect(composed.description).toContain(contract);
         expect(composed.systemPrompt).not.toContain(contract);
@@ -117,17 +125,44 @@ describe("process prompt composition", () => {
     });
   });
 
-  it("restores only missing routing rules in a partially customized prompt", async () => {
+  it("adds a structured processes section without replacing the prompt", async () => {
     const { definition, hook } = setupHarness();
-    const rules = definition.promptGuidelines ?? [];
-    const result = await hook(
-      { systemPrompt: `Custom prompt.\n- ${rules[0]}` },
-      { mode: "tui" },
+    const options = {
+      cwd: "/work/project",
+      customPrompt: "Custom prompt.",
+      sections: { other: "Keep this section." },
+    };
+    const event = {
+      systemPrompt: buildSystemPrompt(options),
+      systemPromptOptions: options,
+    };
+    expect(await hook(event, { mode: "rpc" })).toBeUndefined();
+    const [rule] = definition.promptGuidelines ?? [];
+    expect(options.sections).toEqual({
+      other: "Keep this section.",
+      processes: `- ${rule}`,
+    });
+    expect(buildSystemPrompt(options)).toContain(
+      `<processes>\n- ${rule}\n</processes>`,
     );
+  });
 
-    for (const rule of rules) {
-      expect(result?.systemPrompt?.split(rule)).toHaveLength(2);
-    }
+  it("leaves sections alone if guidance is present or process is disabled", async () => {
+    const { definition, hook, setActiveTools } = setupHarness();
+    const systemPromptOptions = { sections: {} };
+    const systemPrompt = (definition.promptGuidelines ?? []).join("\n");
+    expect(
+      await hook({ systemPrompt, systemPromptOptions }, { mode: "tui" }),
+    ).toBeUndefined();
+    expect(systemPromptOptions.sections).toEqual({});
+    setActiveTools(["bash"]);
+    expect(
+      await hook(
+        { systemPrompt: "Custom prompt.", systemPromptOptions },
+        { mode: "tui" },
+      ),
+    ).toBeUndefined();
+    expect(systemPromptOptions.sections).toEqual({});
   });
 
   it("keeps guidance consistent across mode and tool activation changes", async () => {

@@ -79,12 +79,45 @@ describe("process tool contract", () => {
       "completionSummaryFile" in noninteractive.parameters.properties,
     ).toBe(true);
     expect(interactive.parameters).toEqual(noninteractive.parameters);
-    expect(interactive.description).toContain("wait:");
-    expect(noninteractive.description).toContain("wait:");
     expect(interactive.description).toEqual(noninteractive.description);
     expect(interactive.promptGuidelines).toEqual(
       noninteractive.promptGuidelines,
     );
+  });
+
+  it("keeps the static contract compact", () => {
+    const tool = captureTool({} as ProcessManager);
+    expect(tool.promptGuidelines).toHaveLength(1);
+    expect(tool.promptGuidelines[0].length).toBeLessThanOrEqual(180);
+    expect(tool.description.length).toBeLessThanOrEqual(600);
+  });
+
+  it.each([
+    [{ action: "start", name: "tests" }, "Missing required parameter: command"],
+    [
+      {
+        action: "start",
+        name: "tests",
+        command: "pnpm test",
+        timeoutSeconds: 30,
+      },
+      'Parameter "timeoutSeconds" is not valid for start; use it only with wait',
+    ],
+    [
+      { action: "wait", id: "tests", completionSummaryFile: "summary.txt" },
+      'Parameter "completionSummaryFile" is not valid for wait; use it only with start',
+    ],
+    [
+      { action: "start", name: "tests", command: "pnpm test &" },
+      "must stay in the foreground; remove &",
+    ],
+  ] as const)("reports how to correct %o", async (params, error) => {
+    const tool = captureTool({} as ProcessManager);
+    await expect(
+      tool.execute("call", params, undefined, undefined, {
+        cwd: process.cwd(),
+      }),
+    ).rejects.toThrow(error);
   });
 
   it.each([
