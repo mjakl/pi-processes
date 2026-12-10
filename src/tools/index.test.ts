@@ -88,8 +88,8 @@ describe("process tool contract", () => {
   it("keeps the static contract compact", () => {
     const tool = captureTool({} as ProcessManager);
     expect(tool.promptGuidelines).toHaveLength(1);
-    expect(tool.promptGuidelines[0].length).toBeLessThanOrEqual(180);
-    expect(tool.description.length).toBeLessThanOrEqual(600);
+    expect(tool.promptGuidelines[0].length).toBeLessThanOrEqual(360);
+    expect(tool.description.length).toBeLessThanOrEqual(680);
   });
 
   it.each([

@@ -120,7 +120,7 @@ These sections document the agent-facing tool contract and runtime behavior.
 
 ### Tool API
 
-The tool is named `process`.
+Use `process` for commands that need to keep running while the agent continues, such as servers, watchers, Pi workers/subagents, and jobs too long to block on. Ordinary builds, tests, and installs belong in `bash`.
 
 Actions:
 
@@ -137,7 +137,7 @@ Agent tool-call examples (not shell commands):
 ```text
 process start "pnpm dev" name="backend-dev" readyPattern="listening on" readyTimeoutSeconds=30
 process start "pnpm test --watch" name="tests"
-process start "pnpm test" name="test-run" completionSummaryFile="artifacts/test-summary.txt"
+process start "pnpm run overnight-tests" name="test-run" completionSummaryFile="artifacts/test-summary.txt"
 process wait id="test-run" timeoutSeconds=60
 process list
 process output id="backend-dev"

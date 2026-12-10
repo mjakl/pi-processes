@@ -304,10 +304,10 @@ export function setupProcessesTools(
   pi.registerTool<typeof ProcessesParams, ProcessesDetails>({
     name: "process",
     label: "Process",
-    description: `Run supervised background processes. Use start for long or blocking commands; use bash for quick ones. Commands must stay in the foreground: no &, nohup, setsid, or detach flags. Processes stop when the session ends.
+    description: `Run supervised background processes. Use start for commands that must keep running while you continue (servers, watchers, Pi workers/subagents, or jobs too long to block on); use bash for ordinary commands, builds, tests, and installs. Commands must stay in the foreground: no &, nohup, setsid, or detach flags. Processes stop when the session ends.
 Never poll with list/output/logs. Interactive and RPC sessions notify you automatically on exit or a readyPattern match. End your turn if no other work remains. Use wait when you need completion or matching output before continuing or ending a run, including print/JSON runs. A wait timeout leaves the process running.`,
     promptSnippet:
-      "Run and supervise servers, watchers, builds, and tests with asynchronous notifications or explicit waiting",
+      "Run and supervise servers, watchers, workers, and long jobs with asynchronous notifications or explicit waiting",
     executionMode: "sequential",
 
     promptGuidelines: getPromptGuidelines(),
