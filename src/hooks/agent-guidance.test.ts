@@ -85,7 +85,13 @@ describe("process prompt composition", () => {
       for (const rule of harness.definition.promptGuidelines ?? []) {
         expect(composed.systemPrompt.split(rule)).toHaveLength(2);
       }
-      expect(composed.systemPrompt).toContain("instead of bash");
+      expect(composed.systemPrompt).toContain(
+        "must keep running while you continue",
+      );
+      expect(composed.systemPrompt).toContain("Pi workers/subagents");
+      expect(composed.systemPrompt).toContain(
+        "Use bash for everything else, including ordinary builds, tests, and installs",
+      );
       expect(composed.systemPrompt).toContain("Never poll");
       if (custom) {
         // Legacy host: without sections, append to the existing prompt.
