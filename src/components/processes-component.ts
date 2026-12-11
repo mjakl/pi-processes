@@ -6,7 +6,7 @@ import {
   truncateToWidth,
   visibleWidth,
 } from "@earendil-works/pi-tui";
-import { LIVE_STATUSES, type ProcessInfo } from "../constants";
+import type { ProcessInfo } from "../constants";
 import type { ProcessManager } from "../manager";
 import { formatRuntime, sanitizeLine } from "../utils";
 import { LogFileViewer } from "./log-file-viewer";
@@ -35,10 +35,6 @@ function statusLabel(process: ProcessInfo): string {
   switch (process.status) {
     case "running":
       return "running";
-    case "terminating":
-      return "terminating";
-    case "terminate_timeout":
-      return "needs kill";
     case "killed":
       return "killed";
     case "exited":
@@ -52,10 +48,6 @@ function statusTone(process: ProcessInfo): Tone {
   switch (process.status) {
     case "running":
       return "success";
-    case "terminating":
-      return "warning";
-    case "terminate_timeout":
-      return "error";
     case "killed":
       return "warning";
     case "exited":
@@ -68,11 +60,9 @@ function statusTone(process: ProcessInfo): Tone {
 function statusIcon(process: ProcessInfo): string {
   switch (process.status) {
     case "running":
-    case "terminating":
       return "●";
     case "exited":
       return process.success ? "✓" : "✗";
-    case "terminate_timeout":
     case "killed":
       return "✗";
     default:
@@ -143,16 +133,9 @@ export class ProcessesComponent implements Component {
 
     if (data === "x") {
       const process = this.currentProcess();
-      if (process && LIVE_STATUSES.has(process.status)) {
-        const signal =
-          process.status === "terminate_timeout" ? "SIGKILL" : "SIGTERM";
-        const timeoutMs = signal === "SIGKILL" ? 200 : 3000;
+      if (process && process.status === "running") {
         void this.manager
-          .kill(process.id, {
-            signal,
-            timeoutMs,
-            notifyOnEnd: true,
-          })
+          .kill(process.id, true)
           .catch(() => this.tui.requestRender());
       }
       return true;
@@ -312,8 +295,8 @@ export class ProcessesComponent implements Component {
 
   private sortProcesses(processes: ProcessInfo[]): ProcessInfo[] {
     return [...processes].sort((a, b) => {
-      const aLive = LIVE_STATUSES.has(a.status) ? 1 : 0;
-      const bLive = LIVE_STATUSES.has(b.status) ? 1 : 0;
+      const aLive = a.status === "running" ? 1 : 0;
+      const bLive = b.status === "running" ? 1 : 0;
       if (bLive !== aLive) return bLive - aLive;
       return b.startTime - a.startTime;
     });
@@ -361,10 +344,8 @@ export class ProcessesComponent implements Component {
 
     let viewer = this.viewers.get(process.id);
     if (!viewer) {
-      const logFiles = this.manager.getLogFiles(process.id);
-      if (!logFiles) return null;
       viewer = new LogFileViewer({
-        filePath: logFiles.combinedFile,
+        filePath: process.logFile,
         theme: this.theme,
         follow: true,
       });

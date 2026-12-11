@@ -49,20 +49,24 @@ describe("process tool contract", () => {
     const action = tool.parameters.properties.action;
 
     expect(action.type).toBe("string");
-    expect(action.enum).toEqual([
-      "start",
-      "wait",
-      "list",
-      "output",
-      "logs",
-      "kill",
-      "clear",
-    ]);
+    expect(action.enum).toEqual(["start", "wait", "output", "kill"]);
+    expect(Object.keys(tool.parameters.properties).sort()).toEqual(
+      [
+        "action",
+        "command",
+        "name",
+        "completionSummaryFile",
+        "id",
+        "until",
+        "pattern",
+        "timeoutSeconds",
+      ].sort(),
+    );
     expect(action.anyOf).toBeUndefined();
     expect(tool.executionMode).toBe("sequential");
   });
 
-  it("exposes wait and asynchronous options regardless of default guidance", () => {
+  it("exposes the same four-action schema in every mode", () => {
     const interactive = captureTool({} as ProcessManager);
     const noninteractive = captureTool({} as ProcessManager, true);
 
@@ -70,8 +74,6 @@ describe("process tool contract", () => {
     expect(noninteractive.parameters.properties.action.enum).toContain("wait");
     expect("until" in interactive.parameters.properties).toBe(true);
     expect("until" in noninteractive.parameters.properties).toBe(true);
-    expect("readyPattern" in interactive.parameters.properties).toBe(true);
-    expect("readyPattern" in noninteractive.parameters.properties).toBe(true);
     expect("completionSummaryFile" in interactive.parameters.properties).toBe(
       true,
     );
@@ -79,7 +81,7 @@ describe("process tool contract", () => {
       "completionSummaryFile" in noninteractive.parameters.properties,
     ).toBe(true);
     expect(interactive.parameters).toEqual(noninteractive.parameters);
-    expect(interactive.description).toEqual(noninteractive.description);
+    expect(noninteractive.description).toContain("before ending this run");
     expect(interactive.promptGuidelines).toEqual(
       noninteractive.promptGuidelines,
     );
@@ -107,10 +109,6 @@ describe("process tool contract", () => {
       { action: "wait", id: "tests", completionSummaryFile: "summary.txt" },
       'Parameter "completionSummaryFile" is not valid for wait; use it only with start',
     ],
-    [
-      { action: "start", name: "tests", command: "pnpm test &" },
-      "must stay in the foreground; remove &",
-    ],
   ] as const)("reports how to correct %o", async (params, error) => {
     const tool = captureTool({} as ProcessManager);
     await expect(
@@ -136,8 +134,7 @@ describe("process tool contract", () => {
         status: "running",
         exitCode: null,
         success: null,
-        stdoutFile: "/tmp/stdout.log",
-        stderrFile: "/tmp/stderr.log",
+        logFile: "/tmp/proc_1.log",
       })),
     } as unknown as ProcessManager;
     const interactive = captureTool(interactiveManager, defaultWait);
@@ -155,7 +152,6 @@ describe("process tool contract", () => {
       "tests",
       "pnpm test",
       "/work/project",
-      undefined,
       "/work/project/summary.txt",
       expect.any(Object),
     );
@@ -180,16 +176,16 @@ describe("process tool contract", () => {
     await expect(
       tool.execute(
         "call-2",
-        { action: "list", force: false },
+        { action: "output", command: "irrelevant" },
         undefined,
         undefined,
         { cwd: process.cwd() },
       ),
-    ).rejects.toThrow('Parameter "force" is not valid for list');
+    ).rejects.toThrow('Parameter "command" is not valid for output');
     await expect(
       tool.execute(
         "call-3",
-        { action: "list", injected: true },
+        { action: "output", injected: true },
         undefined,
         undefined,
         { cwd: process.cwd() },
@@ -216,7 +212,6 @@ describe("process tool contract", () => {
         },
         recentOutput: [],
       })),
-      getCombinedOutput: vi.fn(async () => []),
     } as unknown as ProcessManager;
     const tool = captureTool(manager, true);
     const call = (params: Record<string, unknown>) =>
@@ -236,8 +231,8 @@ describe("process tool contract", () => {
     await expect(
       call({ action: "wait", id: "server", timeoutSeconds: 4000 }),
     ).rejects.toThrow('Parameter "timeoutSeconds"');
-    await expect(call({ action: "list", pattern: "ready" })).rejects.toThrow(
-      'Parameter "pattern" is not valid for list',
+    await expect(call({ action: "output", pattern: "ready" })).rejects.toThrow(
+      'Parameter "pattern" is not valid for output',
     );
     expect(manager.waitFor).not.toHaveBeenCalled();
 
@@ -245,55 +240,6 @@ describe("process tool contract", () => {
     expect(manager.waitFor).toHaveBeenCalledWith(
       "proc_1",
       expect.objectContaining({ until: "exit", timeoutMs: 5000 }),
-    );
-  });
-
-  it("requires a readiness pattern when a readiness timeout is set", async () => {
-    const manager = {
-      start: vi.fn(() => ({
-        id: "proc_1",
-        name: "server",
-        pid: 123,
-        command: "pnpm dev",
-        cwd: process.cwd(),
-        startTime: Date.now(),
-        endTime: null,
-        status: "running",
-        exitCode: null,
-        success: null,
-        stdoutFile: "/tmp/stdout.log",
-        stderrFile: "/tmp/stderr.log",
-      })),
-    } as unknown as ProcessManager;
-    const tool = captureTool(manager);
-    const call = (params: Record<string, unknown>) =>
-      tool.execute("call", params, undefined, undefined, {
-        cwd: process.cwd(),
-      });
-
-    await expect(
-      call({
-        action: "start",
-        name: "server",
-        command: "pnpm dev",
-        readyTimeoutSeconds: 30,
-      }),
-    ).rejects.toThrow("Missing required parameter: readyPattern");
-
-    await call({
-      action: "start",
-      name: "server",
-      command: "pnpm dev",
-      readyPattern: "listening on",
-      readyTimeoutSeconds: 30,
-    });
-    expect(manager.start).toHaveBeenCalledWith(
-      "server",
-      "pnpm dev",
-      process.cwd(),
-      { pattern: "listening on", timeoutMs: 30_000 },
-      undefined,
-      expect.any(Object),
     );
   });
 
@@ -333,133 +279,6 @@ describe("process tool contract", () => {
     expect(rendered).not.toContain("undefined");
   });
 
-  it("renders bounded-result omission metadata", () => {
-    const tool = captureTool({} as ProcessManager);
-    const theme = { fg: (_color: string, text: string) => text };
-    const output = tool
-      .renderResult(
-        {
-          content: [{ type: "text", text: "output" }],
-          details: {
-            action: "output",
-            success: true,
-            message: "snapshot",
-            output: {
-              status: "running",
-              stdout: ["latest"],
-              stderr: [],
-              stdoutTotal: 20,
-              stderrTotal: 0,
-              hadAnsi: true,
-            },
-          },
-        },
-        { expanded: true, isPartial: false },
-        theme,
-      )
-      .render(80)
-      .join("\n");
-    expect(output).toContain("19 earlier lines omitted");
-    expect(output).toContain("ANSI escape codes were stripped");
-
-    const list = tool
-      .renderResult(
-        {
-          content: [{ type: "text", text: "list" }],
-          details: {
-            action: "list",
-            success: true,
-            message: "Showing 1 of 2 process(es)",
-            totalProcesses: 2,
-            processes: [
-              {
-                id: "proc_1",
-                name: "server",
-                command: "pnpm dev",
-                status: "running",
-                startTime: Date.now(),
-                endTime: null,
-              },
-            ],
-          },
-        },
-        { expanded: true, isPartial: false },
-        theme,
-      )
-      .render(80)
-      .join("\n");
-    expect(list).toContain("Showing 1 of 2 process(es)");
-
-    const logs = tool
-      .renderResult(
-        {
-          content: [{ type: "text", text: "logs" }],
-          details: {
-            action: "logs",
-            success: true,
-            message: "logs",
-            logFiles: {
-              stdoutFile: "/tmp/\u001b[31mstdout\ninjected.log",
-              stderrFile: "/tmp/stderr.log",
-              combinedFile: "/tmp/combined.log",
-            },
-          },
-        },
-        { expanded: true, isPartial: false },
-        theme,
-      )
-      .render(80)
-      .join("\n");
-    expect(logs).toContain("/tmp/combined.log");
-    expect(logs).toContain("/tmp/stdoutinjected.log");
-    expect(logs).not.toContain("\u001b");
-  });
-
-  it("renders historical 30-record lists and waits with reserved-looking names", () => {
-    const tool = captureTool({} as ProcessManager);
-    const theme = { fg: (_color: string, text: string) => text };
-    const render = (details: Record<string, unknown>) =>
-      tool
-        .renderResult(
-          { content: [], details },
-          { expanded: true, isPartial: false },
-          theme,
-        )
-        .render(100)
-        .join("\n");
-    const list = render({
-      action: "list",
-      success: true,
-      message: "Showing 30 of 32 process(es)",
-      totalProcesses: 32,
-      processes: Array.from({ length: 30 }, (_, i) => ({
-        id: `proc_${i + 1}`,
-        name: "PROC_999",
-        command: "echo old",
-        status: "exited",
-        success: true,
-        exitCode: 0,
-        startTime: 0,
-        endTime: 1000,
-      })),
-    });
-    expect(list).toContain("Showing 30 of 32 process(es)");
-    expect(list).toContain("PROC_999");
-    const wait = render({
-      action: "wait",
-      success: true,
-      message: '"proc_1" (proc_2) matched READY',
-      wait: {
-        reason: "matched",
-        waitedSeconds: 1,
-        line: "READY🔥",
-        stream: "stdout",
-      },
-    });
-    expect(wait).toContain("proc_1");
-    expect(wait).toContain("READY🔥");
-  });
-
   it("does not dispatch an already-aborted action", async () => {
     const manager = { list: vi.fn() } as unknown as ProcessManager;
     const tool = captureTool(manager);
@@ -467,9 +286,15 @@ describe("process tool contract", () => {
     controller.abort();
 
     await expect(
-      tool.execute("call-1", { action: "list" }, controller.signal, undefined, {
-        cwd: process.cwd(),
-      }),
+      tool.execute(
+        "call-1",
+        { action: "output" },
+        controller.signal,
+        undefined,
+        {
+          cwd: process.cwd(),
+        },
+      ),
     ).rejects.toMatchObject({ name: "AbortError" });
     expect(manager.list).not.toHaveBeenCalled();
   });

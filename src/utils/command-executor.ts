@@ -2,18 +2,6 @@ import { type ChildProcess, spawn } from "node:child_process";
 import { accessSync, constants, existsSync, statSync } from "node:fs";
 import { isAbsolute } from "node:path";
 
-interface ResolveShellExecutableOptions {
-  configuredShell?: string;
-  knownPaths: string[];
-}
-
-const DEFAULT_KNOWN_SHELL_PATHS = [
-  "/run/current-system/sw/bin/bash",
-  "/bin/bash",
-  "/usr/bin/bash",
-  "/usr/local/bin/bash",
-];
-
 function isExecutableFile(shell: string | undefined): shell is string {
   if (typeof shell !== "string" || !isAbsolute(shell) || !existsSync(shell)) {
     return false;
@@ -28,36 +16,16 @@ function isExecutableFile(shell: string | undefined): shell is string {
   }
 }
 
-export function resolveShellExecutable({
-  configuredShell,
-  knownPaths,
-}: ResolveShellExecutableOptions): string {
-  if (isExecutableFile(configuredShell)) {
-    return configuredShell;
-  }
-
-  for (const path of knownPaths) {
-    if (isExecutableFile(path)) {
-      return path;
-    }
-  }
-
-  throw new Error(
-    "Unable to resolve shell executable. Checked configured shell and known shell paths.",
-  );
+export function resolveShellExecutable(shell = process.env.SHELL): string {
+  return isExecutableFile(shell) ? shell : "/bin/sh";
 }
 
 export function spawnCommand(
   command: string,
   cwd: string,
-  configuredShell?: string,
   env: NodeJS.ProcessEnv = process.env,
 ): ChildProcess {
-  const shellExecutable = resolveShellExecutable({
-    configuredShell,
-    knownPaths: DEFAULT_KNOWN_SHELL_PATHS,
-  });
-
+  const shellExecutable = resolveShellExecutable(env.SHELL);
   return spawn(shellExecutable, ["-lc", command], {
     cwd,
     env,

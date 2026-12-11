@@ -1,22 +1,13 @@
 import { isAbsolute, resolve } from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { ExecuteResult } from "../../constants";
-import {
-  analyzeBackgroundCommand,
-  hasDetachedExecution,
-} from "../../hooks/background-blocker";
 import type { ProcessManager } from "../../manager";
 import { formatTimestamp, sanitizeLine } from "../../utils";
 import { compactProcessInfo } from "../process-details";
 
-export const DEFAULT_READY_TIMEOUT_SECONDS = 60;
-export const MAX_READY_TIMEOUT_SECONDS = 1800;
-
 interface StartParams {
   name?: string;
   command?: string;
-  readyPattern?: string;
-  readyTimeoutSeconds?: number;
   completionSummaryFile?: string;
 }
 
@@ -63,36 +54,11 @@ export function executeStart(
     };
   }
 
-  if (
-    analyzeBackgroundCommand(params.command) ||
-    hasDetachedExecution(params.command)
-  ) {
-    const message =
-      "Process commands must stay in the foreground; remove &, nohup, setsid, detach flags, or other daemonizing wrappers.";
-    return {
-      content: [{ type: "text", text: message }],
-      details: {
-        action: "start",
-        success: false,
-        message,
-      },
-    };
-  }
-
   try {
-    const readyPattern = params.readyPattern?.trim();
-    const readyTimeoutSeconds =
-      params.readyTimeoutSeconds ?? DEFAULT_READY_TIMEOUT_SECONDS;
     const proc = manager.start(
       params.name.trim(),
       params.command,
       ctx.cwd,
-      readyPattern
-        ? {
-            pattern: readyPattern,
-            timeoutMs: readyTimeoutSeconds * 1000,
-          }
-        : undefined,
       params.completionSummaryFile
         ? isAbsolute(params.completionSummaryFile)
           ? params.completionSummaryFile
@@ -113,13 +79,10 @@ export function executeStart(
     }
 
     const startedAt = formatTimestamp(proc.startTime);
-    const readyNextStep = options.defaultWait
+    const nextStep = options.defaultWait
       ? "Use process wait for required readiness or completion results before ending this run."
-      : "Normally, if no independent work remains, give a short status update and end your turn; the process continues in the background. For explicit run-to-completion work, use process wait instead.";
-    const nextStep = readyPattern
-      ? `Readiness monitoring is armed for "${sanitizeLine(readyPattern)}" for ${readyTimeoutSeconds}s. You will be notified when it matches, times out, or the process exits first. ${readyNextStep}`
-      : `You will be notified automatically when it ends. ${readyNextStep}`;
-    const message = `Started "${sanitizeLine(proc.name)}" (${proc.id}, PID: ${proc.pid})\nStarted at: ${startedAt}\nLogs: ${proc.stdoutFile}\n${nextStep}`;
+      : "You will be notified automatically when it ends. Normally, if no independent work remains, give a short status update and end your turn; the process continues in the background. For explicit run-to-completion work, use process wait instead.";
+    const message = `Started "${sanitizeLine(proc.name)}" (${proc.id}, PID: ${proc.pid})\nStarted at: ${startedAt}\nLog: ${sanitizeLine(proc.logFile)}\n${nextStep}`;
     return {
       content: [{ type: "text", text: message }],
       details: {

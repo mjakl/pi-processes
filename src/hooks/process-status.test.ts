@@ -14,8 +14,7 @@ function processInfo(status: ProcessInfo["status"]): ProcessInfo {
     status,
     exitCode: null,
     success: null,
-    stdoutFile: "/tmp/stdout.log",
-    stderrFile: "/tmp/stderr.log",
+    logFile: "/tmp/proc_1.log",
   };
 }
 
@@ -76,14 +75,14 @@ describe("setupProcessStatus", () => {
     const state = setup(
       [
         processInfo("running"),
-        processInfo("terminating"),
-        processInfo("terminate_timeout"),
+        processInfo("running"),
+        processInfo("exited"),
         processInfo("exited"),
       ],
       mode,
     );
 
-    expect(state.setStatus).toHaveBeenLastCalledWith("processes", "3 procs");
+    expect(state.setStatus).toHaveBeenLastCalledWith("processes", "2 procs");
 
     state.setProcesses([processInfo("running"), processInfo("killed")]);
     expect(state.setStatus).toHaveBeenLastCalledWith("processes", "1 procs");

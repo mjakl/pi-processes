@@ -56,7 +56,9 @@ describe("ProcessManager (real processes)", () => {
       const started = executeStart(
         {
           name: "env-probe",
-          command: `for key in ${keys.join(" ")}; do echo "\${!key-unset}"; done`,
+          command: keys
+            .map((key) => `printf '%s\\n' "\${${key}-unset}"`)
+            .join("; "),
         },
         manager,
         { cwd: process.cwd(), ...ctx } as never,
@@ -66,60 +68,11 @@ describe("ProcessManager (real processes)", () => {
       expect(
         await manager.waitFor(proc.id, { until: "exit", timeoutMs: 5000 }),
       ).toMatchObject({ reason: "exited", info: { success: true } });
-      expect((await manager.readAgentOutput(proc.id, 100))?.stdout).toEqual(
-        expected,
-      );
+      expect(manager.getOutput(proc.id)?.lines).toEqual(expected);
     } finally {
       manager.cleanup();
     }
   });
-
-  it("waits for a pattern, then for exit, and reads output incrementally", async () => {
-    const manager = new ProcessManager();
-    try {
-      const proc = manager.start(
-        "probe",
-        "echo booting; sleep 0.3; echo 'Listening on :3000'; sleep 0.3; echo bye",
-        process.cwd(),
-      );
-
-      const matched = await manager.waitFor(proc.id, {
-        until: "output",
-        pattern: "listening on",
-        timeoutMs: 5000,
-      });
-      expect(matched).toMatchObject({ reason: "matched", stream: "stdout" });
-
-      const first = await manager.readAgentOutput(proc.id, 100);
-      expect(first?.stdout).toContain("booting");
-      expect(first?.firstRead).toBe(true);
-
-      const exited = await manager.waitFor(proc.id, {
-        until: "exit",
-        timeoutMs: 5000,
-      });
-      expect(exited).toMatchObject({
-        reason: "exited",
-        info: { success: true },
-      });
-
-      const second = await manager.readAgentOutput(proc.id, 100);
-      expect(second?.stdout).toEqual(["bye"]);
-      expect(second?.hasNewOutput).toBe(true);
-
-      const third = await manager.readAgentOutput(proc.id, 100);
-      expect(third).toMatchObject({ hasNewOutput: false, emptyReads: 1 });
-
-      const timedOut = await manager.waitFor(proc.id, {
-        until: "output",
-        pattern: "never appears",
-        timeoutMs: 300,
-      });
-      expect(timedOut).toMatchObject({ reason: "exited" });
-    } finally {
-      manager.cleanup();
-    }
-  }, 20000);
 
   it.each([
     "notification",
@@ -193,10 +146,6 @@ describe("ProcessManager (real processes)", () => {
         "server",
         "sleep 0.2; printf 'Listen'; sleep 0.2; printf 'ing on :3000\\n'; sleep 30",
         process.cwd(),
-        {
-          pattern: "listening on",
-          timeoutMs: 5000,
-        },
       );
       const ready = await executeWait(
         {
@@ -208,9 +157,6 @@ describe("ProcessManager (real processes)", () => {
         manager,
       );
       expect(ready.details.wait?.reason).toBe("matched");
-      expect(events.some((event) => event.type === "process_ready")).toBe(
-        false,
-      );
       const tests = manager.start(
         "tests",
         "printf 'test failed\\n'; exit 7",
@@ -239,31 +185,6 @@ describe("ProcessManager (real processes)", () => {
     }
   }, 20000);
 
-  it("emits readiness without blocking the caller", async () => {
-    const manager = new ProcessManager();
-    try {
-      const ready = new Promise<unknown>((resolve) => {
-        manager.onEvent((event) => {
-          if (event.type === "process_ready") resolve(event);
-        });
-      });
-      manager.start(
-        "event-probe",
-        "echo booting; sleep 0.3; echo 'Listening on :3000'; sleep 2",
-        process.cwd(),
-        { pattern: "listening on", timeoutMs: 5000 },
-      );
-
-      await expect(ready).resolves.toMatchObject({
-        type: "process_ready",
-        line: "Listening on :3000",
-        stream: "stdout",
-      });
-    } finally {
-      manager.cleanup();
-    }
-  }, 20000);
-
   it("matches a line that was still being written when first seen", async () => {
     const manager = new ProcessManager();
     try {
@@ -274,7 +195,7 @@ describe("ProcessManager (real processes)", () => {
       );
 
       // The first scan sees "Listen" without its newline; the pattern only
-      // completes afterwards, so the cursor must re-read that line.
+      // completes in a later chunk without polling.
       expect(
         await manager.waitFor(proc.id, {
           until: "output",
@@ -287,93 +208,38 @@ describe("ProcessManager (real processes)", () => {
     }
   }, 20000);
 
-  it("returns a growing line to the agent once it is complete", async () => {
-    const manager = new ProcessManager();
+  it("escalates a silent tool kill when SIGTERM is ignored", async () => {
+    const manager = new ProcessManager({ killGraceMs: 50 });
+    const events: ManagerEvent[] = [];
+    manager.onEvent((event) => events.push(event));
     try {
-      const proc = manager.start(
-        "growing",
-        "printf 'Listen'; sleep 0.5; printf 'ing on :3000\\n'; sleep 1",
+      const p = manager.start(
+        "stubborn",
+        `exec "${process.execPath}" -e 'process.on("SIGTERM", () => console.log("ignored")); console.log("armed"); setInterval(()=>{},1000)'`,
         process.cwd(),
       );
-
-      await delay(250);
-      expect((await manager.readAgentOutput(proc.id, 100))?.stdout).toEqual([
-        "Listen",
-      ]);
-      expect(await manager.readAgentOutput(proc.id, 100)).toMatchObject({
-        hasNewOutput: false,
-      });
-
-      await delay(500);
-      expect(await manager.readAgentOutput(proc.id, 100)).toMatchObject({
-        stdout: ["Listening on :3000"],
-        hasNewOutput: true,
-      });
-    } finally {
-      manager.cleanup();
-    }
-  }, 20000);
-
-  it("keeps incremental reads and waits correct during real stream rotation", async () => {
-    const cwd = mkdtempSync(join(tmpdir(), "pi-process-rotation-"));
-    const manager = new ProcessManager();
-    try {
-      writeFileSync(
-        join(cwd, "producer.mjs"),
-        `
-        import { existsSync } from 'node:fs';
-        const chunk = Buffer.from(('x'.repeat(63) + '\\n').repeat(1024));
-        const write = (data) => new Promise((resolve) => process.stdout.write(data, resolve));
-        for (let i = 0; i < 64; i++) {
-          const data = Buffer.from(chunk);
-          if (i === 63) data.write('BASELINE\\n', data.length - 64);
-          await write(data);
-        }
-        while (!existsSync('continue')) await new Promise((resolve) => setTimeout(resolve, 10));
-        for (let i = 0; i < 17; i++) {
-          const data = Buffer.from(chunk);
-          if (i === 16) data.write('ROTATED READY\\n', data.length - 64);
-          await write(data);
-        }
-      `,
-      );
-      const proc = manager.start(
-        "rotating",
-        `${JSON.stringify(process.execPath)} producer.mjs`,
-        cwd,
-      );
       expect(
-        await manager.waitFor(proc.id, {
+        await manager.waitFor(p.id, {
           until: "output",
-          pattern: "BASELINE",
+          pattern: "armed",
           timeoutMs: 5000,
         }),
       ).toMatchObject({ reason: "matched" });
-      await manager.readAgentOutput(proc.id, 100);
-      const pending = manager.waitFor(proc.id, {
-        until: "output",
-        pattern: "ROTATED READY",
-        timeoutMs: 5000,
+      expect(await manager.kill(p.id)).toMatchObject({
+        ok: true,
+        info: { status: "killed" },
       });
-      await delay(250);
-      writeFileSync(join(cwd, "continue"), "");
-      expect(await pending).toMatchObject({
-        reason: "matched",
-        line: "ROTATED READY",
-        outputGap: false,
-      });
-      await manager.waitFor(proc.id, { until: "exit", timeoutMs: 5000 });
-      expect((await manager.readAgentOutput(proc.id, 100))?.stdout).toContain(
-        "ROTATED READY",
-      );
-      expect((await manager.readAgentOutput(proc.id, 100))?.hasNewOutput).toBe(
-        false,
+      expect(manager.getOutput(p.id)?.lines).toContain("ignored");
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          type: "process_ended",
+          triggerAgentTurn: false,
+        }),
       );
     } finally {
       manager.cleanup();
-      rmSync(cwd, { recursive: true, force: true });
     }
-  }, 20000);
+  });
 
   it("scans a backlog instead of only its newest lines", async () => {
     const manager = new ProcessManager();

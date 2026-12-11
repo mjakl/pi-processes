@@ -25,21 +25,20 @@ function processInfo(overrides: Partial<ProcessInfo> = {}): ProcessInfo {
     status: "running",
     exitCode: null,
     success: null,
-    stdoutFile: "/tmp/stdout.log",
-    stderrFile: "/tmp/stderr.log",
+    logFile: "/tmp/proc_1.log",
     ...overrides,
   };
 }
 
 describe("ProcessesComponent", () => {
   let dir: string;
-  let combinedFile: string;
+  let logFile: string;
   let component: ProcessesComponent | null;
 
   beforeEach(() => {
     vi.useFakeTimers();
     dir = mkdtempSync(join(tmpdir(), "pi-processes-component-"));
-    combinedFile = join(dir, "combined.log");
+    logFile = join(dir, "combined.log");
     component = null;
   });
 
@@ -51,7 +50,7 @@ describe("ProcessesComponent", () => {
 
   it("never renders lines wider than the requested width", () => {
     writeFileSync(
-      combinedFile,
+      logFile,
       `${[
         `1:${"x".repeat(500)}`,
         `2:\u001b[31mstderr\u001b[0m\u001b[?25l\u0007${"🔥".repeat(80)}`,
@@ -59,16 +58,11 @@ describe("ProcessesComponent", () => {
       ].join("\n")}\n`,
     );
 
-    const process = processInfo();
+    const process = processInfo({ logFile });
     const manager = {
       list: vi.fn(() => [process]),
       onEvent: vi.fn(() => vi.fn()),
-      getLogFiles: vi.fn(() => ({
-        stdoutFile: join(dir, "stdout.log"),
-        stderrFile: join(dir, "stderr.log"),
-        combinedFile,
-      })),
-      kill: vi.fn(),
+      kill: vi.fn(async () => {}),
       clearFinished: vi.fn(),
     } as unknown as ProcessManager;
     const tui = {
@@ -88,17 +82,12 @@ describe("ProcessesComponent", () => {
   });
 
   it("fits short terminals and gives narrow layouts to the log pane", () => {
-    writeFileSync(combinedFile, "1:visible-log\n");
-    const process = processInfo({ name: "server" });
+    writeFileSync(logFile, "visible-log\n");
+    const process = processInfo({ name: "server", logFile });
     const manager = {
       list: vi.fn(() => [process]),
       onEvent: vi.fn(() => vi.fn()),
-      getLogFiles: vi.fn(() => ({
-        stdoutFile: join(dir, "stdout.log"),
-        stderrFile: join(dir, "stderr.log"),
-        combinedFile,
-      })),
-      kill: vi.fn(),
+      kill: vi.fn(async () => {}),
       clearFinished: vi.fn(),
     } as unknown as ProcessManager;
     const terminal = { rows: 5 };
@@ -108,6 +97,10 @@ describe("ProcessesComponent", () => {
     } as unknown as TUI;
     component = new ProcessesComponent(tui, theme, vi.fn(), manager);
 
+    component.handleInput("x");
+    expect(manager.kill).toHaveBeenCalledWith(process.id, true);
+    component.handleInput("c");
+    expect(manager.clearFinished).toHaveBeenCalledOnce();
     const shortLines = component.render(30);
     expect(shortLines).toHaveLength(4);
     expect(shortLines.join("\n")).toContain("visible-log");
@@ -117,14 +110,13 @@ describe("ProcessesComponent", () => {
   });
 
   it("handles Ctrl-C and disposal without leaking timers or subscriptions", () => {
-    writeFileSync(combinedFile, "");
+    writeFileSync(logFile, "");
     const unsubscribe = vi.fn();
     const done = vi.fn();
     const manager = {
       list: vi.fn(() => []),
       onEvent: vi.fn(() => unsubscribe),
-      getLogFiles: vi.fn(),
-      kill: vi.fn(),
+      kill: vi.fn(async () => {}),
       clearFinished: vi.fn(),
     } as unknown as ProcessManager;
     const tui = {

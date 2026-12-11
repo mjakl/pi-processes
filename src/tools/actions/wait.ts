@@ -1,16 +1,8 @@
-import {
-  type ExecuteResult,
-  LIVE_STATUSES,
-  type WaitOutcome,
-  type WaitUntil,
-} from "../../constants";
+import type { ExecuteResult, WaitOutcome, WaitUntil } from "../../constants";
 import type { ProcessManager } from "../../manager";
 import { formatStatus, sanitizeLine, truncateUtf8Bytes } from "../../utils";
 import { buildCompletionReport } from "../../utils/completion-report";
-import {
-  formatAmbiguousProcessMessage,
-  formatUnknownProcessMessage,
-} from "../process-details";
+import { lookupProcess } from "../process-details";
 
 export const DEFAULT_WAIT_SECONDS = 60;
 export const MAX_WAIT_SECONDS = 1800;
@@ -30,23 +22,12 @@ export async function executeWait(
   manager: ProcessManager,
   abortSignal?: AbortSignal,
 ): Promise<ExecuteResult> {
-  if (!params.id) {
-    return failure("Missing required parameter: id");
-  }
-
-  const resolved = manager.resolve(params.id);
-  if (!resolved.ok) {
-    return failure(
-      resolved.reason === "ambiguous"
-        ? formatAmbiguousProcessMessage(params.id, resolved.matches ?? [])
-        : formatUnknownProcessMessage(params.id, manager),
-    );
-  }
-
+  const proc = lookupProcess(params.id, manager);
+  if (typeof proc === "string") return failure(proc);
   const until: WaitUntil = params.until ?? "exit";
   const timeoutSeconds = params.timeoutSeconds ?? DEFAULT_WAIT_SECONDS;
   const startedAt = Date.now();
-  const outcome = await manager.waitFor(resolved.info.id, {
+  const outcome = await manager.waitFor(proc.id, {
     until,
     pattern: params.pattern,
     timeoutMs: timeoutSeconds * 1000,
@@ -54,7 +35,7 @@ export async function executeWait(
   });
 
   if (!outcome) {
-    return failure(`Could not read output for: ${resolved.info.id}`);
+    return failure(`Could not read output for: ${proc.id}`);
   }
   if (outcome.reason === "cancelled") {
     const error = new Error("Process wait cancelled");
@@ -80,23 +61,12 @@ export async function executeWait(
     info,
     ...(outcome.reason === "matched" ? { line: preview(outcome.line) } : {}),
   } as Exclude<WaitOutcome, { reason: "cancelled" }>;
-  const recent =
-    outcome.recentOutput?.map((line) => ({
-      ...line,
-      text: preview(line.text),
-    })) ?? null;
+  const recent = outcome.recentOutput?.map((line) => preview(line)) ?? null;
   const waitedSeconds = Math.round((Date.now() - startedAt) / 1000);
   const completed =
-    outcome.reason !== "timeout" && !LIVE_STATUSES.has(outcome.info.status);
+    outcome.reason !== "timeout" && outcome.info.status !== "running";
   const report = completed
-    ? await buildCompletionReport(
-        info,
-        recent,
-        outcome.completionSummaryFile,
-        outcome.readinessPattern
-          ? preview(outcome.readinessPattern)
-          : undefined,
-      )
+    ? await buildCompletionReport(info, recent, outcome.completionSummaryFile)
     : undefined;
   const waitCondition = describeCondition(
     boundedOutcome,
@@ -109,9 +79,6 @@ export async function executeWait(
         .filter(Boolean)
         .join(" ")
     : waitCondition;
-  const gap = outcome.outputGap
-    ? "Output coverage gap: unread bytes were discarded by log rotation. The pattern may have appeared in discarded output; logs contain only retained output."
-    : "";
   // Put the outcome before the body so truncation cannot hide command failure
   // or the output-wait condition. Summary file reading remains shared.
   const body = report
@@ -119,18 +86,18 @@ export async function executeWait(
     : recent === null
       ? "Recent output unavailable because process logs could not be read."
       : recent.length > 0
-        ? `Recent output:\n${recent.map((line) => `${line.type}: ${line.text}`).join("\n")}`
+        ? `Recent output:\n${recent.join("\n")}`
         : "";
   const content = report
-    ? [summary, gap, body].filter(Boolean).join("\n")
-    : [summary, gap, body].filter(Boolean).join("\n\n");
+    ? [summary, body].filter(Boolean).join("\n")
+    : [summary, body].filter(Boolean).join("\n\n");
   const truncated =
     previewTruncated || Buffer.byteLength(content) > MAX_CONTENT_BYTES;
   // A wait may retire its record and delete logs before returning. Never
   // resurrect paths from outcome.info or retain logs just for this notice.
-  const logs = truncated ? manager.getLogFiles(outcome.info.id) : null;
+  const logs = truncated ? manager.get(outcome.info.id)?.logFile : null;
   const notice = truncated
-    ? `\n\n[Wait result truncated (50 KiB content limit; bounded previews).${logs ? ` Retained logs: ${logs.stdoutFile} , ${logs.stderrFile}` : " Process logs are no longer retained."}]`
+    ? `\n\n[Wait result truncated (50 KiB content limit; bounded previews).${logs ? ` Retained log: ${sanitizeLine(logs)}` : " Process logs are no longer retained."}]`
     : "";
   const boundedNotice = truncateUtf8Bytes(notice, 4096);
   const contentText =
@@ -145,7 +112,7 @@ export async function executeWait(
       action: "wait",
       success: true,
       message: truncateUtf8Bytes(
-        [summary, gap, truncated ? "[Wait result truncated]" : ""]
+        [summary, truncated ? "[Wait result truncated]" : ""]
           .filter(Boolean)
           .join(" "),
         MAX_MESSAGE_BYTES,
@@ -153,14 +120,12 @@ export async function executeWait(
       wait: {
         reason: outcome.reason,
         waitedSeconds,
-        ...(outcome.outputGap ? { outputGap: true } : {}),
         ...(outcome.reason === "matched"
           ? {
               line: truncateUtf8Bytes(
                 sanitizeLine(outcome.line),
                 MAX_PREVIEW_BYTES,
               ),
-              stream: outcome.stream,
             }
           : {}),
       },
@@ -178,20 +143,16 @@ function describeCondition(
   const name = `"${sanitizeLine(info.name)}" (${info.id})`;
 
   if (outcome.reason === "matched") {
-    return `${name} matched "${sanitizeLine(pattern ?? "")}" after ${waitedSeconds}s on ${outcome.stream}: ${outcome.line}`;
+    return `${name} matched "${sanitizeLine(pattern ?? "")}" after ${waitedSeconds}s: ${outcome.line}`;
   }
 
   if (outcome.reason === "exited") {
-    return outcome.outputGap
-      ? `Wait ended without finding "${sanitizeLine(pattern ?? "")}" in scanned output.`
-      : `Wait ended without printing "${sanitizeLine(pattern ?? "")}".`;
+    return `Wait ended without finding "${sanitizeLine(pattern ?? "")}" in retained output.`;
   }
 
   const stillWaiting =
     until === "output"
-      ? outcome.outputGap
-        ? `did not match "${sanitizeLine(pattern ?? "")}" in scanned output`
-        : `did not print "${sanitizeLine(pattern ?? "")}"`
+      ? `did not match "${sanitizeLine(pattern ?? "")}" in retained output`
       : "is still running";
   return `${name} ${stillWaiting} within ${waitedSeconds}s [${formatStatus(info)}]. Wait again if the result is still required, keeping timeoutSeconds within your available execution time, or stop it with process kill.`;
 }

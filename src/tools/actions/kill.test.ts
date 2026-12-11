@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { executeKill } from "./kill";
 
 describe("executeKill", () => {
-  it("uses SIGKILL when force=true", async () => {
+  it("requests a single group stop", async () => {
     const manager = {
       resolve: vi.fn().mockReturnValue({
         ok: true,
@@ -14,70 +14,11 @@ describe("executeKill", () => {
       }),
     } as const;
 
-    const result = await executeKill(
-      { id: "proc_1", force: true },
-      manager as never,
-    );
-
-    expect(manager.kill).toHaveBeenCalledWith("proc_1", {
-      signal: "SIGKILL",
-      timeoutMs: 200,
-    });
-    expect(result.details.success).toBe(true);
-    expect(result.details.message).toContain("Force-killed");
-  });
-
-  it("passes cancellation through to the manager", async () => {
-    const controller = new AbortController();
-    const manager = {
-      resolve: vi.fn().mockReturnValue({
-        ok: true,
-        info: { id: "proc_1", name: "server", status: "running" },
-      }),
-      kill: vi.fn().mockResolvedValue({
-        ok: false,
-        reason: "cancelled",
-        info: { id: "proc_1", name: "server", status: "terminating" },
-      }),
-    } as const;
-
-    const result = await executeKill(
-      { id: "proc_1" },
-      manager as never,
-      controller.signal,
-    );
-
-    expect(manager.kill).toHaveBeenCalledWith("proc_1", {
-      signal: "SIGTERM",
-      timeoutMs: 3000,
-      abortSignal: controller.signal,
-    });
-    expect(result.details.success).toBe(false);
-    expect(result.details.message).toContain("cancelled");
-  });
-
-  it("reports cancellation after signal delivery accurately", async () => {
-    const manager = {
-      resolve: vi.fn().mockReturnValue({
-        ok: true,
-        info: { id: "proc_1", name: "server", status: "running" },
-      }),
-      kill: vi.fn().mockResolvedValue({
-        ok: false,
-        reason: "confirmation_cancelled",
-        info: {
-          id: "proc_1",
-          name: "server",
-          status: "terminate_timeout",
-        },
-      }),
-    } as const;
-
     const result = await executeKill({ id: "proc_1" }, manager as never);
 
-    expect(result.details.success).toBe(false);
-    expect(result.details.message).toContain("SIGTERM was sent");
-    expect(result.details.message).toContain("waiting for process exit");
+    expect(manager.kill).toHaveBeenCalledWith("proc_1");
+    expect(result.details.success).toBe(true);
+    expect(result.details.message).toContain("Terminated");
   });
 
   it("reports an already-finished process without signaling it", async () => {

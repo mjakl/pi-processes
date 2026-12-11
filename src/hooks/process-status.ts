@@ -2,7 +2,6 @@ import type {
   ExtensionAPI,
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
-import { LIVE_STATUSES } from "../constants";
 import type { ProcessManager } from "../manager";
 
 const STATUS_KEY = "processes";
@@ -18,7 +17,7 @@ export function setupProcessStatus(
 
     const activeCount = manager
       .list()
-      .filter((process) => LIVE_STATUSES.has(process.status)).length;
+      .filter((process) => process.status === "running").length;
     latestContext.ui.setStatus(
       STATUS_KEY,
       activeCount > 0 ? `${activeCount} procs` : undefined,

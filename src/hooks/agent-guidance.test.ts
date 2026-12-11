@@ -103,8 +103,9 @@ describe("process prompt composition", () => {
       // These contracts must remain reachable without restoring them into
       // custom prompts or duplicating them in Pi's default guidelines.
       for (const contract of [
-        "End your turn",
-        "print/JSON runs",
+        mode === "print" || mode === "json"
+          ? "before ending this run"
+          : "end your turn",
         "A wait timeout leaves the process running",
       ]) {
         expect(composed.description).toContain(contract);

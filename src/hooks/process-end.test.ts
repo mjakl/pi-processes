@@ -36,16 +36,15 @@ function endedProcess(overrides: Partial<ProcessInfo> = {}): ProcessInfo {
     status: "exited",
     exitCode: 1,
     success: false,
-    stdoutFile: "/tmp/stdout.log",
-    stderrFile: "/tmp/stderr.log",
+    logFile: "/tmp/proc_1.log",
     ...overrides,
   };
 }
 
 function setupHarness(
-  combinedOutput: Array<{ type: "stdout" | "stderr"; text: string }> | null = [
-    { type: "stdout", text: "running tests" },
-    { type: "stderr", text: "\u001b[31mfailed\u001b[0m" },
+  combinedOutput: string[] | null = [
+    "running tests",
+    "\u001b[31mfailed\u001b[0m",
   ],
 ) {
   let listener: ((event: ManagerEvent) => void) | undefined;
@@ -54,7 +53,6 @@ function setupHarness(
       listener = nextListener;
       return vi.fn();
     }),
-    getCombinedOutput: vi.fn(async () => combinedOutput),
   } as unknown as ProcessManager;
   const pi = {
     getActiveTools: vi.fn(() => ["bash", "process"]),
@@ -64,14 +62,12 @@ function setupHarness(
   setupProcessEndHook(pi, manager);
 
   if (!listener) throw new Error("process-end listener was not registered");
-  return { listener, manager, pi, combinedOutput };
+  return { listener, pi, combinedOutput };
 }
 
 async function notifyWithSummary(
   completionSummaryFile: string,
-  combinedOutput: Array<{ type: "stdout" | "stderr"; text: string }> | null = [
-    { type: "stdout", text: "fallback output" },
-  ],
+  combinedOutput: string[] | null = ["fallback output"],
 ) {
   const harness = setupHarness(combinedOutput);
   harness.listener({
@@ -100,19 +96,17 @@ async function notifyWithSummary(
 async function expectWaitReport(
   notification: string,
   info: ProcessInfo,
-  recentOutput: Array<{ type: "stdout" | "stderr"; text: string }> | null,
+  recentOutput: string[] | null,
   completionSummaryFile?: string,
-  readinessPattern?: string,
 ) {
   const result = await executeWait({ id: info.id }, {
     resolve: () => ({ ok: true, info }),
-    getLogFiles: () => null,
+    get: () => null,
     waitFor: async () => ({
       reason: "exited",
       info,
       recentOutput,
       completionSummaryFile,
-      readinessPattern,
     }),
   } as never);
   const content = result.content[0];
@@ -130,7 +124,7 @@ describe("setupProcessEndHook", () => {
   });
 
   it("sends an LLM-visible process-end notification with process id and recent output", async () => {
-    const { listener, manager, pi, combinedOutput } = setupHarness();
+    const { listener, pi, combinedOutput } = setupHarness();
 
     listener({
       type: "process_ended",
@@ -154,8 +148,8 @@ describe("setupProcessEndHook", () => {
     });
     expect(message?.content).toContain('Process "tests" (proc_1) failed');
     expect(message?.content).toContain("Command: pnpm test");
-    expect(message?.content).toContain("stdout: running tests");
-    expect(message?.content).toContain("stderr: failed");
+    expect(message?.content).toContain("running tests");
+    expect(message?.content).toContain("failed");
     expect(message?.content).not.toContain("\u001b");
     expect(message?.content).toBe(
       [
@@ -163,10 +157,10 @@ describe("setupProcessEndHook", () => {
         "Command: pnpm test",
         "",
         "Recent output:",
-        "stdout: running tests",
-        "stderr: failed",
+        "running tests",
+        "failed",
         "",
-        "This is the automatic process-end notification, so the process is finished; use process output or process logs only if you need more of what it printed.",
+        "This is the automatic process-end notification, so the process is finished; use process output only if you need more of what it printed.",
       ].join("\n"),
     );
     await expectWaitReport(
@@ -175,7 +169,6 @@ describe("setupProcessEndHook", () => {
       combinedOutput,
     );
     expect(options).toEqual({ triggerTurn: true, deliverAs: "steer" });
-    expect(manager.getCombinedOutput).not.toHaveBeenCalled();
   });
 
   it("does not notify when process is inactive at completion", async () => {
@@ -210,7 +203,7 @@ describe("setupProcessEndHook", () => {
     ...outcome
   }) => {
     const { listener, pi, combinedOutput } = setupHarness([
-      { type: "stderr", text: `\u001b[31m${"x".repeat(600)}\u001b[0m` },
+      `\u001b[31m${"x".repeat(600)}\u001b[0m`,
     ]);
     const info = endedProcess(outcome);
     listener({
@@ -238,12 +231,11 @@ describe("setupProcessEndHook", () => {
         "kept first\n\u001b[31mfailed\u001b[0m\tbad\u0007\n",
       );
 
-      const { content, manager } = await notifyWithSummary(summaryFile);
+      const { content } = await notifyWithSummary(summaryFile);
 
       expect(content).toContain("Completion summary:\nkept first\nfailed  bad");
       expect(content).not.toContain("Recent output:");
       expect(content).not.toContain("\u001b");
-      expect(manager.getCombinedOutput).not.toHaveBeenCalled();
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -292,11 +284,10 @@ describe("setupProcessEndHook", () => {
       const paths = [join(dir, "missing.txt"), unreadable, dir, invalid, empty];
       for (const filePath of paths) {
         fsMocks.open.mockClear();
-        const { content, manager } = await notifyWithSummary(filePath);
+        const { content } = await notifyWithSummary(filePath);
         expect(content).toContain(
-          "Completion summary unavailable; showing recent output.\n\nRecent output:\nstdout: fallback output",
+          "Completion summary unavailable; showing recent output.\n\nRecent output:\nfallback output",
         );
-        expect(manager.getCombinedOutput).not.toHaveBeenCalled();
       }
     } finally {
       chmodSync(join(dir, "unreadable.txt"), 0o600);
@@ -367,31 +358,6 @@ describe("setupProcessEndHook", () => {
     }
   });
 
-  it("reports when a process exits before its readiness marker", async () => {
-    const { listener, pi, combinedOutput } = setupHarness();
-
-    listener({
-      type: "process_ended",
-      info: endedProcess(),
-      triggerAgentTurn: true,
-      recentOutput: combinedOutput,
-      readinessPattern: "listening on",
-    });
-
-    await vi.waitFor(() => expect(pi.sendMessage).toHaveBeenCalledTimes(1));
-    const [message] = vi.mocked(pi.sendMessage).mock.calls[0] ?? [];
-    expect(message?.content).toContain(
-      'exited before the readiness pattern "listening on" appeared',
-    );
-    await expectWaitReport(
-      String(message?.content),
-      endedProcess(),
-      combinedOutput,
-      undefined,
-      "listening on",
-    );
-  });
-
   it("reports unavailable process logs in the notification", async () => {
     const { listener, pi } = setupHarness(null);
 
@@ -427,7 +393,6 @@ describe("setupProcessEndHook", () => {
           info,
           recentOutput: [],
           line: "ready",
-          stream: "stdout",
           completionSummaryFile: "/unfinished.txt",
         }),
       } as never,
@@ -437,7 +402,7 @@ describe("setupProcessEndHook", () => {
   });
 
   it("does not enqueue or read files for tool-triggered kills", () => {
-    const { listener, manager, pi } = setupHarness();
+    const { listener, pi } = setupHarness();
 
     listener({
       type: "process_ended",
@@ -448,6 +413,5 @@ describe("setupProcessEndHook", () => {
     });
 
     expect(pi.sendMessage).not.toHaveBeenCalled();
-    expect(manager.getCombinedOutput).not.toHaveBeenCalled();
   });
 });

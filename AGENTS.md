@@ -10,15 +10,15 @@ During UI tests that require processes to be running, either give the user a pro
 
 ## Waiting behavior
 
-Managed processes continue across agent turns. In long-lived TUI and RPC sessions, normally start a process once, do any independent work, then give a short status update and end the turn. The automatic process-end notification resumes the agent. For a server or watcher, pass `readyPattern` to `process start` for a one-shot readiness notification; `readyTimeoutSeconds` controls when that monitor reports a timeout without stopping the process.
+Managed processes continue across agent turns. In long-lived TUI and RPC sessions, normally start a process once, do any independent work, then give a short status update and end the turn. The automatic process-end notification resumes the agent. For server startup, use `process wait` with `until: "output"` and a case-insensitive substring `pattern`.
 
-Do not poll with repeated `process list`, `process output`, or `process logs` calls. `process wait` is available in every mode. Use it for explicit run-to-completion work or when required results must be obtained before the run ends, including print and JSON runs. A wait timeout leaves the process running; wait again if the result is still required. Keep each wait within the available execution time, including any caller inactivity limit.
+Do not poll with repeated `process output` calls. `process wait` is available in every mode. Use it for explicit run-to-completion work or when required results must be obtained before the run ends, including print and JSON runs. A wait timeout leaves the process running; wait again if the result is still required. Keep each wait within the available execution time, including any caller inactivity limit.
 
 Wait for required results, not every process's natural exit. For a temporary dev server, wait for readiness, run and wait for tests, then stop the server. Services intended to keep running need a long-lived owning session; session shutdown still stops managed processes.
 
 ## Interception scope
 
-The extension does not keep a list of long-running commands; that is not decidable from a command name. It blocks commands that **detach** from the session, and bounds bash calls that set no timeout. Routing long work to the tool is the job of the tool description and `src/tools/guidelines.ts`.
+The extension bounds bash calls with no timeout at 300 seconds. Only an injected timeout should suggest switching tools. Commands passed to `process start` should stay in the foreground; the extension does not parse shell syntax. Routing long work is the job of the tool description and `src/tools/guidelines.ts`.
 
 ## Stack
 
@@ -30,4 +30,4 @@ The extension does not keep a list of long-running commands; that is not decidab
 
 ## Structure
 
-- `src/index.ts` - entry, `src/manager.ts` - process manager, `src/config.ts` - config loader, `src/constants/` - types/constants, `src/commands/` - slash commands, `src/tools/` - tool actions, `src/hooks/` - event hooks, `src/components/` - TUI, `src/utils/` - helpers, `test/` - test scripts and QA docs
+- `src/index.ts` - entry, `src/manager.ts` - process manager, `src/constants/` - types/constants, `src/commands/` - slash commands, `src/tools/` - tool actions, `src/hooks/` - event hooks, `src/components/` - TUI, `src/utils/` - helpers, `test/` - test scripts and QA docs
