@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import {
@@ -21,17 +21,28 @@ const version = process.argv[2];
 const cwd = resolve("project");
 const agentDir = getAgentDir();
 const archiveExtension = resolve("node_modules/@mjakl/pi-processes");
-mkdirSync(resolve(agentDir, "extensions"), { recursive: true });
+// Observe the production default through Pi, then shorten only the probe's
+// wall-clock wait. The real bash tool still has to time out and emit its result.
+const accelerator = resolve("timeout-probe.ts");
 writeFileSync(
-  resolve(agentDir, "extensions/process.json"),
-  JSON.stringify({ interception: { bashTimeoutSeconds: 1 } }),
+  accelerator,
+  `export default function(pi) {
+  pi.on('tool_call', event => {
+    if (event.toolName === 'bash' && event.input.command === 'exec sleep 9') {
+      if (event.input.timeout !== 300) throw new Error('Expected injected 300s default');
+      event.input.timeout = 1;
+    }
+  });
+}`,
 );
 const runtime = await createAgentSessionRuntime(
   async ({ sessionManager }) => {
     const services = await createAgentSessionServices({
       cwd,
       agentDir,
-      resourceLoaderOptions: { additionalExtensionPaths: [archiveExtension] },
+      resourceLoaderOptions: {
+        additionalExtensionPaths: [archiveExtension, accelerator],
+      },
     });
     assert.deepEqual(services.resourceLoader.getExtensions().errors, []);
     const result = await createAgentSessionFromServices({
@@ -72,34 +83,31 @@ async function start(name, command) {
   const outcome = await call("process", { action: "start", name, command });
   assert.equal(outcome.isError, false, resultText(outcome));
   assert.match(resultText(outcome), /before ending this run/);
-  return outcome.result.details.process;
+  const logFile = resultText(outcome).match(/^Log: (.+)$/m)?.[1];
+  assert.ok(logFile);
+  return { ...outcome.result.details.process, logFile };
 }
 
 let live;
-let stdoutFile;
+
 try {
   await session.bindExtensions({
     mode: "json",
     onError: (error) => extensionErrors.push(error),
   });
 
-  const command = "sleep 0.1 &";
-  const blocked = await call("bash", { command });
-  assert.equal(blocked.isError, true, resultText(blocked));
-  assert.match(resultText(blocked), /detach this command from the session/);
-
-  const detached = await call("process", {
-    action: "start",
-    name: "detached",
-    command,
-  });
-  assert.equal(detached.isError, true, resultText(detached));
-  assert.match(resultText(detached), /must stay in the foreground/);
-
-  const timedOut = await call("bash", { command: "exec sleep 3" });
+  const timedOut = await call("bash", { command: "exec sleep 9" });
   assert.equal(timedOut.isError, true, resultText(timedOut));
   assert.match(resultText(timedOut), /Command timed out after 1 seconds/);
   assert.match(resultText(timedOut), /start it with the process tool instead/);
+
+  const explicit = await call("bash", { command: "exec sleep 8", timeout: 1 });
+  assert.equal(explicit.isError, true, resultText(explicit));
+  assert.match(resultText(explicit), /Command timed out after 1 seconds/);
+  assert.doesNotMatch(
+    resultText(explicit),
+    /start it with the process tool instead/,
+  );
 
   const { id, pid } = await start(
     "wait-probe",
@@ -115,21 +123,39 @@ try {
   assert.equal(done.isError, false, resultText(done));
   assert.equal(done.result.details.action, "wait");
   assert.match(resultText(done), /failed with exit code 7/);
-  assert.match(resultText(done), /^stdout: captured-stdout$/m);
-  assert.match(resultText(done), /^stderr: captured-stderr$/m);
+  assert.match(resultText(done), /^captured-stdout$/m);
+  assert.match(resultText(done), /^captured-stderr$/m);
 
+  const output = () => call("process", { action: "output", id });
+  const tail = resultText(await output());
+  assert.match(tail, /captured-stdout/);
+  assert.match(tail, /captured-stderr/);
+  assert.equal(resultText(await output()), tail);
+  const server = await start("server", "echo Listening; exec sleep 30");
+  const matched = await call("process", {
+    action: "wait",
+    id: server.id,
+    until: "output",
+    pattern: "LISTENING",
+    timeoutSeconds: 2,
+  });
+  assert.equal(matched.result.details.wait.reason, "matched");
+  const killed = await call("process", { action: "kill", id: server.id });
+  assert.equal(killed.isError, false, resultText(killed));
+  assert.throws(() => process.kill(-server.pid, 0), { code: "ESRCH" });
   live = await start("shutdown-probe", "exec sleep 30");
   process.kill(-live.pid, 0);
-  const logs = await call("process", { action: "logs", id: live.id });
-  assert.equal(logs.isError, false, resultText(logs));
-  stdoutFile = logs.result.details.logFiles.stdoutFile;
-  assert.equal(existsSync(stdoutFile), true);
+  assert.equal(existsSync(live.logFile), true);
 } finally {
   await runtime.dispose();
 }
 
 assert.deepEqual(extensionErrors, []);
-assert.equal(existsSync(stdoutFile), false, "shutdown should remove process logs");
+assert.equal(
+  existsSync(live.logFile),
+  false,
+  "shutdown should remove process logs",
+);
 for (let attempt = 0; ; attempt++) {
   try {
     process.kill(-live.pid, 0);
@@ -141,5 +167,5 @@ for (let attempt = 0; ; attempt++) {
   await delay(50);
 }
 console.log(
-  `Pi ${version}: blocked detachment and bounded bash; started and waited for exit 7 with stdout/stderr; shutdown stopped the live process and removed its logs.`,
+  `Pi ${version}: verified injected vs explicit bash timeouts and start/wait/output/kill; shutdown stopped the live process and removed its logs.`,
 );

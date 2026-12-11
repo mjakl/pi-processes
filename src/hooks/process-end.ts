@@ -19,18 +19,17 @@ async function notifyProcessEnd(
 ): Promise<void> {
   if (!pi.getActiveTools().includes("process")) return;
 
-  const { info, recentOutput, completionSummaryFile, readinessPattern } = event;
+  const { info, recentOutput, completionSummaryFile } = event;
   const report = await buildCompletionReport(
     info,
     recentOutput,
     completionSummaryFile,
-    readinessPattern,
   );
   if (!pi.getActiveTools().includes("process")) return;
   pi.sendMessage(
     {
       customType: MESSAGE_TYPE_PROCESS_UPDATE,
-      content: `${report}\n\nThis is the automatic process-end notification, so the process is finished; use process output or process logs only if you need more of what it printed.`,
+      content: `${report}\n\nThis is the automatic process-end notification, so the process is finished; use process output only if you need more of what it printed.`,
       display: true,
       details: {
         processId: info.id,

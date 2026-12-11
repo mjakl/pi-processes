@@ -1,18 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
-  load: vi.fn(async () => {}),
   setupCommands: vi.fn(),
   setupHooks: vi.fn(),
   setupTools: vi.fn(),
 }));
 
-vi.mock("./config", () => ({
-  configLoader: {
-    load: mocks.load,
-    getConfig: () => ({ execution: {}, interception: {} }),
-  },
-}));
 vi.mock("./commands", () => ({
   setupProcessesCommands: mocks.setupCommands,
 }));

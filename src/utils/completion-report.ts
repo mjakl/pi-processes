@@ -1,6 +1,6 @@
 import { constants } from "node:fs";
 import { type FileHandle, open } from "node:fs/promises";
-import type { ProcessInfo, ProcessOutputLine } from "../constants";
+import type { ProcessInfo } from "../constants";
 import { sanitizeLine } from "./ansi";
 import { formatRuntime, truncateCmd, truncateUtf8Bytes } from "./format";
 
@@ -12,9 +12,8 @@ const COMPLETION_SUMMARY_OMISSION_MARKER =
 /** Shared substantive report; callers add only delivery-specific context. */
 export async function buildCompletionReport(
   info: ProcessInfo,
-  recentOutput: ProcessOutputLine[] | null,
+  recentOutput: string[] | null,
   completionSummaryFile?: string,
-  readinessPattern?: string,
 ): Promise<string> {
   const runtime = formatRuntime(info.startTime, info.endTime);
   const ending =
@@ -25,9 +24,7 @@ export async function buildCompletionReport(
         : `failed with exit code ${info.exitCode ?? "?"}`;
   const summary = `Process "${sanitizeLine(info.name)}" (${info.id}) ${ending} after ${runtime}.`;
   const lines = [
-    readinessPattern
-      ? `${summary} It exited before the readiness pattern "${sanitizeLine(readinessPattern)}" appeared.`
-      : summary,
+    summary,
     `Command: ${truncateCmd(sanitizeLine(info.command), 160)}`,
   ];
 
@@ -45,9 +42,7 @@ export async function buildCompletionReport(
   return lines.join("\n");
 }
 
-export function formatRecentOutput(
-  recentOutput: ProcessOutputLine[] | null,
-): string[] {
+export function formatRecentOutput(recentOutput: string[] | null): string[] {
   if (recentOutput === null) {
     return [
       "",
@@ -58,9 +53,7 @@ export function formatRecentOutput(
   return [
     "",
     "Recent output:",
-    ...recentOutput.map(
-      (line) => `${line.type}: ${truncateCmd(sanitizeLine(line.text), 500)}`,
-    ),
+    ...recentOutput.map((line) => truncateCmd(sanitizeLine(line), 500)),
   ];
 }
 

@@ -28,6 +28,7 @@ function setupHarness(timeoutSeconds: number) {
 }
 
 const timedOut = (seconds: number) => ({
+  toolCallId: "injected",
   toolName: "bash",
   isError: true,
   content: [
@@ -41,7 +42,11 @@ const timedOut = (seconds: number) => ({
 describe("setupBashTimeout", () => {
   it("bounds bash calls that set no timeout", async () => {
     const { call } = setupHarness(300);
-    const event = { toolName: "bash", input: { command: "pnpm dev" } };
+    const event = {
+      toolCallId: "injected",
+      toolName: "bash",
+      input: { command: "pnpm dev" },
+    };
 
     await call("tool_call", event);
 
@@ -51,7 +56,11 @@ describe("setupBashTimeout", () => {
   it("does not inject a timeout while process is inactive", async () => {
     const { call, getActiveTools } = setupHarness(300);
     getActiveTools.mockReturnValue(["bash"]);
-    const event = { toolName: "bash", input: { command: "pnpm dev" } };
+    const event = {
+      toolCallId: "injected",
+      toolName: "bash",
+      input: { command: "pnpm dev" },
+    };
 
     await call("tool_call", event);
 
@@ -60,6 +69,11 @@ describe("setupBashTimeout", () => {
 
   it("does not rewrite a timeout result while process is inactive", async () => {
     const { call, getActiveTools } = setupHarness(300);
+    await call("tool_call", {
+      toolCallId: "injected",
+      toolName: "bash",
+      input: {},
+    });
     getActiveTools.mockReturnValue(["bash"]);
     const event = timedOut(300);
 
@@ -70,6 +84,7 @@ describe("setupBashTimeout", () => {
   it("keeps a timeout the agent chose itself", async () => {
     const { call } = setupHarness(300);
     const event = {
+      toolCallId: "injected",
       toolName: "bash",
       input: { command: "pnpm build", timeout: 1200 },
     };
@@ -77,6 +92,7 @@ describe("setupBashTimeout", () => {
     await call("tool_call", event);
 
     expect(event.input.timeout).toBe(1200);
+    expect(await call("tool_result", timedOut(1200))).toBeUndefined();
   });
 
   it("ignores other tools", async () => {
@@ -91,6 +107,11 @@ describe("setupBashTimeout", () => {
   it("routes a timed-out command to the process tool", async () => {
     const { call } = setupHarness(300);
 
+    await call("tool_call", {
+      toolCallId: "injected",
+      toolName: "bash",
+      input: {},
+    });
     const result = (await call("tool_result", timedOut(300))) as {
       content: Array<{ type: string; text: string }>;
     };
@@ -105,6 +126,11 @@ describe("setupBashTimeout", () => {
   it("points non-interactive timeouts at process wait", async () => {
     const { call } = setupHarness(300);
 
+    await call("tool_call", {
+      toolCallId: "injected",
+      toolName: "bash",
+      input: {},
+    });
     const result = (await call("tool_result", timedOut(300), "json")) as {
       content: Array<{ type: string; text: string }>;
     };
@@ -121,6 +147,7 @@ describe("setupBashTimeout", () => {
     const { call } = setupHarness(300);
 
     const result = await call("tool_result", {
+      toolCallId: "injected",
       toolName: "bash",
       isError: true,
       content: [{ type: "text", text: "Command exited with code 1" }],
@@ -129,9 +156,21 @@ describe("setupBashTimeout", () => {
     expect(result).toBeUndefined();
   });
 
-  it("registers nothing when disabled", () => {
-    const { handlers } = setupHarness(0);
-
-    expect(handlers.size).toBe(0);
+  it.each([
+    "agent_end",
+    "session_shutdown",
+  ])("forgets pending IDs on %s", async (endEvent) => {
+    const { call } = setupHarness(300);
+    const event = () => ({
+      toolCallId: "injected",
+      toolName: "bash",
+      input: {},
+    });
+    await call("tool_call", event());
+    await call("tool_result", { ...timedOut(300), isError: false });
+    expect(await call("tool_result", timedOut(300))).toBeUndefined();
+    await call("tool_call", event());
+    await call(endEvent, {});
+    expect(await call("tool_result", timedOut(300))).toBeUndefined();
   });
 });

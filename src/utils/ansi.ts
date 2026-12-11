@@ -23,13 +23,6 @@ const ANSI_PATTERN = new RegExp(
 const CONTROL_CHARS_PATTERN = /[\p{Cc}]/gu;
 
 /**
- * Check if a string contains terminal escape codes.
- */
-export function hasAnsi(str: string): boolean {
-  return str.includes(ESC);
-}
-
-/**
  * Strip terminal escape sequences from a string while preserving normal text,
  * whitespace, and line breaks.
  */

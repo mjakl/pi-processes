@@ -36,10 +36,6 @@ export function formatStatus(
   switch (proc.status) {
     case "running":
       return "running";
-    case "terminating":
-      return "terminating";
-    case "terminate_timeout":
-      return "terminate_timeout";
     case "killed":
       return "killed";
     case "exited":

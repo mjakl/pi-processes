@@ -9,31 +9,13 @@ import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import type { ProcessesDetails } from "../constants";
 import type { ProcessManager } from "../manager";
-import {
-  formatRuntime,
-  formatTimestamp,
-  hasAnsi,
-  sanitizeLine,
-  truncateCmd,
-} from "../utils";
+import { formatTimestamp, sanitizeLine } from "../utils";
 import { executeAction } from "./actions";
-import {
-  DEFAULT_READY_TIMEOUT_SECONDS,
-  MAX_READY_TIMEOUT_SECONDS,
-} from "./actions/start";
 import { DEFAULT_WAIT_SECONDS, MAX_WAIT_SECONDS } from "./actions/wait";
 import { getPromptGuidelines } from "./guidelines";
 import { ToolBody, ToolCallHeader, ToolFooter } from "./tool-rendering";
 
-const PROCESS_ACTIONS = [
-  "start",
-  "wait",
-  "list",
-  "output",
-  "logs",
-  "kill",
-  "clear",
-] as const;
+const PROCESS_ACTIONS = ["start", "wait", "output", "kill"] as const;
 const WAIT_UNTIL = ["exit", "output"] as const;
 
 type ProcessAction = (typeof PROCESS_ACTIONS)[number];
@@ -43,48 +25,33 @@ interface ProcessesParamsType {
   command?: string;
   name?: string;
   id?: string;
-  force?: boolean;
   until?: WaitUntilParam;
   pattern?: string;
   timeoutSeconds?: number;
-  readyPattern?: string;
-  readyTimeoutSeconds?: number;
   completionSummaryFile?: string;
 }
 
 type OptionalParam = Exclude<keyof ProcessesParamsType, "action">;
 
 const ALLOWED_PARAMS: Record<ProcessAction, ReadonlySet<OptionalParam>> = {
-  start: new Set([
-    "command",
-    "name",
-    "readyPattern",
-    "readyTimeoutSeconds",
-    "completionSummaryFile",
-  ]),
+  start: new Set(["command", "name", "completionSummaryFile"]),
   wait: new Set(["id", "until", "pattern", "timeoutSeconds"]),
-  list: new Set(),
   output: new Set(["id"]),
-  logs: new Set(["id"]),
-  kill: new Set(["id", "force"]),
-  clear: new Set(),
+  kill: new Set(["id"]),
 };
 const OPTIONAL_PARAMS: OptionalParam[] = [
   "command",
   "name",
   "id",
-  "force",
   "until",
   "pattern",
   "timeoutSeconds",
-  "readyPattern",
-  "readyTimeoutSeconds",
   "completionSummaryFile",
 ];
 
 function createProcessesParams() {
   const actionDescription =
-    "start: launch; wait: block; list: show records; output: read new output; logs: get paths; kill: stop; clear: remove finished records.";
+    "start: launch; wait: block; output: read recent output; kill: stop (SIGTERM then SIGKILL).";
 
   return Type.Object(
     {
@@ -105,18 +72,11 @@ function createProcessesParams() {
       ),
       id: Type.Optional(
         Type.String({
-          description:
-            "For wait/output/logs/kill (required): exact ID or name.",
+          description: "For wait/output/kill (required): exact ID or name.",
           minLength: 1,
           maxLength: 120,
         }),
       ),
-      force: Type.Optional(
-        Type.Boolean({
-          description: "For kill: send SIGKILL instead of SIGTERM.",
-        }),
-      ),
-
       until: Type.Optional(
         StringEnum(WAIT_UNTIL, {
           description:
@@ -139,21 +99,6 @@ function createProcessesParams() {
         }),
       ),
 
-      readyPattern: Type.Optional(
-        Type.String({
-          description:
-            "For start: case-insensitive output substring for a one-time readiness notification.",
-          minLength: 1,
-          maxLength: 200,
-        }),
-      ),
-      readyTimeoutSeconds: Type.Optional(
-        Type.Integer({
-          description: `For start with readyPattern: seconds before a timeout notification (default ${DEFAULT_READY_TIMEOUT_SECONDS}), not a process deadline.`,
-          minimum: 1,
-          maximum: MAX_READY_TIMEOUT_SECONDS,
-        }),
-      ),
       completionSummaryFile: Type.Optional(
         Type.String({
           description:
@@ -199,32 +144,16 @@ function validateParams(params: ProcessesParamsType): void {
   validateOptionalText(params.command, "command", 20_000);
   validateOptionalText(params.id, "id", 120);
   validateOptionalText(params.pattern, "pattern", 200);
-  validateOptionalText(params.readyPattern, "readyPattern", 200);
   validateOptionalString(params.completionSummaryFile, "completionSummaryFile");
-  if (params.force !== undefined && typeof params.force !== "boolean") {
-    throw new Error('Parameter "force" must be a boolean');
-  }
   if (params.until !== undefined && !WAIT_UNTIL.includes(params.until)) {
     throw new Error('Parameter "until" must be "exit" or "output"');
   }
   validateSeconds(params.timeoutSeconds, "timeoutSeconds", MAX_WAIT_SECONDS);
-  validateSeconds(
-    params.readyTimeoutSeconds,
-    "readyTimeoutSeconds",
-    MAX_READY_TIMEOUT_SECONDS,
-  );
-
   if (params.action === "start") {
     requireText(params.name, "name");
     requireText(params.command, "command");
-    if (params.readyPattern !== undefined) {
-      requireText(params.readyPattern, "readyPattern");
-    }
     if (params.completionSummaryFile !== undefined) {
       requireText(params.completionSummaryFile, "completionSummaryFile");
-    }
-    if (params.readyTimeoutSeconds !== undefined) {
-      requireText(params.readyPattern, "readyPattern");
     }
   }
   if (params.action === "wait") {
@@ -237,7 +166,6 @@ function validateParams(params: ProcessesParamsType): void {
   if (
     params.action === "wait" ||
     params.action === "output" ||
-    params.action === "logs" ||
     params.action === "kill"
   ) {
     requireText(params.id, "id");
@@ -305,7 +233,7 @@ export function setupProcessesTools(
     name: "process",
     label: "Process",
     description: `Run supervised background processes. Use start for commands that must keep running while you continue (servers, watchers, Pi workers/subagents, or jobs too long to block on); use bash for ordinary commands, builds, tests, and installs. Commands must stay in the foreground: no &, nohup, setsid, or detach flags. Processes stop when the session ends.
-Never poll with list/output/logs. Interactive and RPC sessions notify you automatically on exit or a readyPattern match. End your turn if no other work remains. Use wait when you need completion or matching output before continuing or ending a run, including print/JSON runs. A wait timeout leaves the process running.`,
+Never poll with output. Use wait for matching output or completion. A wait timeout leaves the process running. ${options.defaultWait ? "Wait for required results before ending this run." : "You are notified on exit; end your turn if no independent work remains."}`,
     promptSnippet:
       "Run and supervise servers, watchers, workers, and long jobs with asynchronous notifications or explicit waiting",
     executionMode: "sequential",
@@ -350,29 +278,15 @@ Never poll with list/output/logs. Interactive and RPC sessions notify you automa
             longArgs.push({ label: "command", value: args.command });
           }
         }
-        if (args.readyPattern) {
-          optionArgs.push({ label: "ready", value: args.readyPattern });
-        }
-        if (args.readyTimeoutSeconds !== undefined) {
-          optionArgs.push({
-            label: "ready timeout",
-            value: `${args.readyTimeoutSeconds}s`,
-          });
-        }
       }
 
       if (
         (args.action === "output" ||
           args.action === "kill" ||
-          args.action === "logs" ||
           args.action === "wait") &&
         args.id
       ) {
         mainArg = args.id;
-      }
-
-      if (args.action === "kill" && args.force) {
-        optionArgs.push({ label: "force", value: "true" });
       }
 
       if (args.action === "wait") {
@@ -465,161 +379,21 @@ Never poll with list/output/logs. Interactive and RPC sessions notify you automa
         });
         if (wait.line) {
           fields.push({
-            label: wait.stream ?? "match",
+            label: "Match",
             value: sanitizeLine(wait.line),
             showCollapsed: true,
           });
         }
-      } else if (details.action === "output" && details.output) {
-        const lines: string[] = [theme.fg("muted", details.message)];
-        let hadAnsi = details.output.hadAnsi ?? false;
-        const stdoutTotal =
-          details.output.stdoutTotal ?? details.output.stdout.length;
-        const stderrTotal =
-          details.output.stderrTotal ?? details.output.stderr.length;
-
-        if (details.output.stdout.length > 0) {
-          lines.push("", theme.fg("accent", "stdout:"));
-          for (const line of details.output.stdout.slice(-20)) {
-            if (!hadAnsi && hasAnsi(line)) hadAnsi = true;
-            lines.push(sanitizeLine(line));
-          }
-          const omitted = stdoutTotal - details.output.stdout.length;
-          if (omitted > 0) {
-            lines.push(
-              theme.fg("muted", `... (${omitted} earlier lines omitted)`),
-            );
-          }
-        }
-
-        if (details.output.stderr.length > 0) {
-          lines.push("", theme.fg("warning", "stderr:"));
-          for (const line of details.output.stderr.slice(-10)) {
-            if (!hadAnsi && hasAnsi(line)) hadAnsi = true;
-            lines.push(theme.fg("warning", sanitizeLine(line)));
-          }
-          const omitted = stderrTotal - details.output.stderr.length;
-          if (omitted > 0) {
-            lines.push(
-              theme.fg("muted", `... (${omitted} earlier lines omitted)`),
-            );
-          }
-        }
-
-        if (hadAnsi) {
-          lines.push(
-            "",
-            theme.fg("muted", "ANSI escape codes were stripped from output"),
-          );
-        }
-
-        fields.push(new Text(lines.join("\n"), 0, 0));
-
-        // Collapsed summary
-        const previewSource =
-          details.output.stdout.length > 0
-            ? details.output.stdout
-            : details.output.stderr;
-        const preview = previewSource
-          .slice(-2)
-          .map((l) => sanitizeLine(l))
-          .join("\n");
+      } else if (details.action === "output" && Array.isArray(details.output)) {
         fields.push({
           label: "Output",
-          value: preview
-            ? `${theme.fg("muted", preview)}`
-            : theme.fg("muted", "(empty)"),
+          value:
+            details.output
+              .slice(options.expanded ? -20 : -2)
+              .map(sanitizeLine)
+              .join("\n") || "(empty)",
           showCollapsed: true,
         });
-      } else if (
-        details.action === "list" &&
-        details.processes &&
-        details.processes.length > 0
-      ) {
-        const totalProcesses =
-          details.totalProcesses ?? details.processes.length;
-        const listHeading =
-          totalProcesses === details.processes.length
-            ? `${details.processes.length} process(es):`
-            : `Showing ${details.processes.length} of ${totalProcesses} process(es):`;
-        const lines: string[] = [theme.fg("success", listHeading)];
-
-        for (const process of details.processes) {
-          let status: string;
-          switch (process.status) {
-            case "running":
-              status = theme.fg("accent", "running");
-              break;
-            case "terminating":
-              status = theme.fg("warning", "terminating");
-              break;
-            case "terminate_timeout":
-              status = theme.fg("error", "terminate_timeout");
-              break;
-            case "killed":
-              status = theme.fg("warning", "killed");
-              break;
-            case "exited":
-              status = process.success
-                ? theme.fg("success", "exit(0)")
-                : theme.fg("error", `exit(${process.exitCode ?? "?"})`);
-              break;
-            default:
-              status = theme.fg("muted", process.status);
-          }
-
-          lines.push(
-            `  ${process.id} ${theme.fg("accent", `"${sanitizeLine(process.name)}"`)}: ${truncateCmd(sanitizeLine(process.command))} [${status}] ${formatRuntime(process.startTime, process.endTime)}`,
-          );
-        }
-
-        fields.push(new Text(lines.join("\n"), 0, 0));
-
-        // Collapsed summary: first 3 processes
-        const summary = details.processes
-          .slice(0, 3)
-          .map((p) => {
-            const s =
-              p.status === "running"
-                ? theme.fg("accent", "running")
-                : p.status === "exited" && p.success
-                  ? theme.fg("success", "exit(0)")
-                  : p.status === "exited"
-                    ? theme.fg("error", `exit(${p.exitCode ?? "?"})`)
-                    : theme.fg("muted", p.status);
-            return `${theme.fg("accent", `"${sanitizeLine(p.name)}"`)} [${s}]`;
-          })
-          .join(", ");
-        const more =
-          totalProcesses > 3
-            ? theme.fg("muted", ` +${totalProcesses - 3} more`)
-            : "";
-        fields.push({
-          label: "Processes",
-          value: summary + more,
-          showCollapsed: true,
-        });
-      } else if (details.action === "logs" && details.logFiles) {
-        fields.push(
-          new Text(
-            [
-              theme.fg("success", "Log files:"),
-              `  stdout: ${theme.fg("accent", sanitizeLine(details.logFiles.stdoutFile))}`,
-              `  stderr: ${theme.fg("accent", sanitizeLine(details.logFiles.stderrFile))}`,
-              `  combined: ${theme.fg("accent", sanitizeLine(details.logFiles.combinedFile))}`,
-            ].join("\n"),
-            0,
-            0,
-          ),
-          {
-            label: "Logs",
-            value: theme.fg(
-              "muted",
-              sanitizeLine(details.logFiles.combinedFile),
-            ),
-            showCollapsed: true,
-          },
-        );
       } else {
         fields.push({
           label: "Result",

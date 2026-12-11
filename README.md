@@ -1,249 +1,206 @@
 # Pi Processes
 
-**Manage long-running commands from Pi without blocking the conversation.**
-
-## User Guide
-
-### Why Pi Processes
-
-Coding agents often need to start dev servers, watch-mode tests, log tails, port forwards, and other commands that should keep running while the conversation continues. `pi-processes` gives Pi a safe, visible way to manage those commands.
-
-### Features
-
-- **Agent-facing process tool** — the agent can start, inspect, kill, and clear managed processes.
-- **Responsive by default** — in TUI and RPC modes, managed work continues across agent turns instead of blocking the conversation.
-- **Event-driven readiness and completion** — in TUI and RPC modes, `readyPattern` can wake the agent when output marks a process ready, and managed processes wake it when they end.
-- **Explicit wait in every mode** — block for an exit, output pattern, or timeout when results are required before the run ends. Long-lived TUI and RPC sessions remain asynchronous by default.
-- **Incremental output** — `process output` returns only what was printed since the agent last looked.
-- **`/ps` overlay** — users can monitor processes and logs without asking the agent to poll.
-- **Native process status** — Pi's status area shows `N procs` while processes are active; `/ps` remains the complete process view.
-- **File-backed logs** — recent process output is retained outside the agent context window.
-- **Detached-command interception** — commands that escape the session are blocked and routed to the `process` tool, and unbounded bash calls get a timeout so a long command cannot hang the agent.
-
-### Install
-
-Pi Processes 3.x requires Pi 1.0.0 or newer. The wildcard npm peers identify packages supplied by Pi; they are not a host compatibility check.
-
-If you use Pi 0.85.0 through the end of the 0.x series, pin Pi Processes to [2.5.0](https://www.npmjs.com/package/@mjakl/pi-processes/v/2.5.0), the last release supporting pre-1.0 Pi: `pi install npm:@mjakl/pi-processes@2.5.0`.
-
-Install from npm:
+Run servers, watchers, and long jobs without blocking your Pi conversation. Pi resumes the agent automatically when a job finishes; open `/ps` to see what’s running, read its output, or stop it.
 
 ```bash
 pi install npm:@mjakl/pi-processes
 ```
 
-Install from git:
+Requires **Pi 1.x (1.0 or later)** on Unix, including macOS. Windows is not supported. Zero runtime dependencies beyond the packages Pi provides; no configuration needed.
 
-```bash
-pi install git:github.com/mjakl/pi-processes
-```
+## What you get
 
-Or install from a local checkout:
+| Capability | Outcome |
+| --- | --- |
+| **[Background execution](#what-to-expect)** | Keep a server or watcher running across turns. Pi stops managed groups when the session shuts down. |
+| **[Automatic completion notifications](#when-to-wait)** | A `pi-processes:update` wakes the agent with the outcome, so you don’t have to ask “is it done?” |
+| **[Explicit waits](#tool-api)** | Wait for startup text before testing a server, or for an exit when a print or JSON run needs the result. |
+| **[Live `/ps` overlay](#ps-overlay)** | See the active count (`N procs`) in Pi’s status bar. Open the overlay for individual processes and their live output. |
+| **[Bounded private logs](#runtime-logs-and-limits)** | Each process has one combined log capped at 5 MiB. On overflow, up to 1 MiB of recent history stays alongside new output. |
+| **[Process-group teardown](#stopping-a-process)** | Stop a server and its group with one request: `SIGTERM` first, `SIGKILL` after five seconds if needed. |
+| **[Bash timeout safety net](#bash-timeout-safety-net)** | An unbounded `bash` call gets a 300-second ceiling. An explicit positive timeout stays yours. |
+| **[Completion summary files](#completion-summary-files)** | Point `completionSummaryFile` at the job’s own report so the agent gets findings, not just the last few log lines. |
 
-```bash
-pi install /path/to/pi-processes
-```
+## See it in action
 
-### Using Pi Processes
+### Run a dev server while you keep working
 
-The `process` tool is for the agent, not for direct user input. Ask the agent to start or inspect long-running work, then use `/ps` to watch it.
+> Start the Vite dev server as `web`. Tell me its local URL, then leave it running while we edit.
 
-Example user prompts:
+Pi starts `pnpm dev` and waits for `Local:` in the output, not for the server to exit. With just that server running, the status bar reads `1 procs`. Open `/ps` to follow the server log; closing the overlay leaves the server running. Closing the Pi session stops it.
+
+### Kick off a long job and keep chatting
+
+> Run the full browser suite as `browser-tests`. I want to review the checkout code while it runs. Tell me how the suite ends.
+
+Pi starts the suite, confirms it’s running, and ends its turn. You can ask about the checkout code immediately. When the suite exits, Pi wakes the agent with the outcome and recent output: a failed run reports the exit code, not just “finished.”
+
+### Use a temporary server for tests in one turn
+
+> Start the API, run the smoke tests once it’s listening, and stop the API afterward, even if a test fails.
+
+The **agent** makes these tool calls in order (example project scripts):
 
 ```text
-Start the dev server with pnpm dev and call it backend-dev.
-Run the test watcher as tests.
-Show me the latest output from backend-dev.
-Stop the backend-dev process.
+process  {"action":"start","name":"api","command":"pnpm dev:api"}
+process  {"action":"wait","id":"api","until":"output","pattern":"listening on"}
+bash     {"command":"pnpm test:smoke"}
+process  {"action":"kill","id":"api"}
 ```
 
-The agent should start managed processes through the `process` tool instead of running shell backgrounding such as `command &`, `nohup`, `disown`, or `setsid`.
+Only run the tests after a match. If startup times out, the API hasn’t been stopped: wait again if there’s time, or stop it and report that startup wasn’t confirmed.
+
+## User Guide
+
+### What to expect
+
+Ask Pi to start or stop a job by name. `process` is an **agent tool**, not a command you type into a shell. The job belongs to the Pi session: it survives the end of a conversation turn, not session shutdown. It’s not a way to install a permanent service.
+
+In the interactive terminal (TUI) and long-lived RPC sessions, the agent normally hands control back to you and picks up the result on completion. In a one-shot print or JSON run, the agent must explicitly wait for a result it needs before ending the run.
 
 ### `/ps` overlay
 
-Run:
+Type `/ps` **in Pi’s interactive TUI**. Select a process on the left to see its combined stdout and stderr on the right. Live processes are shown first; the native status count disappears when none are running.
 
-```text
-/ps
+| Key | Action |
+| --- | --- |
+| `up` / `down` | Select the previous / next process. |
+| `left` / `right` | Scroll toward older / newer output. |
+| `g` / `G` | Jump to the top of the log view / resume following live output. |
+| `x` | Stop the selected process group. Press once, even if it ignores `SIGTERM`. |
+| `c` | Clear all finished records and their logs; leave live processes alone. |
+| `q` / `Esc` | Close the overlay without stopping anything. |
+
+## Install
+
+- **npm (recommended):** `pi install npm:@mjakl/pi-processes`
+- **Git:** `pi install git:github.com/mjakl/pi-processes`
+- **Local checkout:** `pi install /path/to/pi-processes`
+
+<details>
+<summary>Still on Pi 0.x?</summary>
+
+For Pi 0.85.0 through the end of the 0.x series, pin the last compatible release:
+
+```bash
+pi install npm:@mjakl/pi-processes@2.5.0
 ```
 
-Inside the overlay:
+</details>
 
-- `up` / `down` — move the highlighted process.
-- `left` / `right` — scroll older/newer log output for the highlighted process.
-- `g` / `G` — jump to the top or back to the live tail.
-- `x` — terminate the highlighted process; press `x` again when it shows `needs kill` to force-kill it.
-- `c` — clear finished processes.
-- `q` or `Esc` — close the overlay.
+<details>
+<summary>Upgrading from 3.x?</summary>
 
-The right side always shows logs for the currently highlighted process.
+- Replace `readyPattern` / `readyTimeoutSeconds` on start with `wait` using `until: "output"` and `pattern`. There is no separate startup notification.
+- The `logs`, `list`, and `clear` tool actions are gone. Use the log path from `start`, use `/ps` to browse or clear records, and use the IDs in failed-lookup messages to retry a call.
+- One combined log replaces the three stream/combined files. `output` returns a snapshot, not only the lines since your previous read.
+- Drop `force` from `kill`; escalation is automatic. The extension no longer reads `process.json` or blocks detached shell commands. Pass foreground commands to `start`.
 
-### Configuration
+See the [4.0.0 changelog](CHANGELOG.md#400).
 
-Global config lives in:
-
-```text
-~/.pi/agent/extensions/process.json
-```
-
-Example:
-
-```json
-{
-  "output": {
-    "defaultTailLines": 100,
-    "maxOutputLines": 200
-  },
-  "execution": {
-    "shellPath": "/absolute/path/to/bash"
-  },
-  "interception": {
-    "blockBackgroundCommands": true,
-    "bashTimeoutSeconds": 300
-  }
-}
-```
-
-Options:
-
-- `output.defaultTailLines` — default number of lines returned by `process output` (positive integer, capped by `maxOutputLines`).
-- `output.maxOutputLines` — hard cap for `process output` (positive integer, at most 2,000).
-- `execution.shellPath` — absolute shell path override used for process startup.
-- `interception.blockBackgroundCommands` — block bash commands that detach from the session (`&`, `setsid`, `disown`, `gunicorn --daemon`, `ssh -f`, …) and guide the agent to the `process` tool instead.
-- `interception.bashTimeoutSeconds` — timeout applied to bash calls that set none, so a command that turns out to be long-running cannot hang the agent. A timeout tells the agent to restart the work as a process. Set `0` to disable, at most 3,600.
+</details>
 
 ---
 
 ## Technical Reference
 
-These sections document the agent-facing tool contract and runtime behavior.
+*For agents, extension authors, and maintainers. Everyday use needs none of this.*
+
+[Tool API](#tool-api) · [When to wait](#when-to-wait) · [Bash timeouts](#bash-timeout-safety-net) · [Summary files](#completion-summary-files) · [Runtime and limits](#runtime-logs-and-limits) · [Development and releasing](#development-and-releasing)
 
 ### Tool API
 
-Use `process` for commands that need to keep running while the agent continues, such as servers, watchers, Pi workers/subagents, and jobs too long to block on. Ordinary builds, tests, and installs belong in `bash`.
+Each `process` call takes **one JSON object**. Supply only fields for the chosen action; unknown or unrelated fields are rejected.
 
-Actions:
+| Field | Required | Default | Description |
+| --- | --- | --- | --- |
+| `action` | Always | — | `start`, `wait`, `output`, or `kill`. |
+| `name` | `start` | — | Nonblank friendly name, up to 120 characters. |
+| `command` | `start` | — | Foreground shell command, up to 20,000 characters. |
+| `completionSummaryFile` | No | None | `start` only. Path to a caller-written UTF-8 report, absolute or relative to the process working directory. |
+| `id` | `wait`, `output`, `kill` | — | Exact process ID or friendly name, up to 120 characters. Not an OS PID. |
+| `until` | No | `"exit"` | `wait` only. Use `"output"` for a text match. |
+| `pattern` | `wait` with `until: "output"` | — | Nonblank case-insensitive substring, not a regex, up to 200 characters. Omit for exit waits. |
+| `timeoutSeconds` | No | `60` | `wait` only. Whole seconds from 1 to 1,800; limits the wait, not the process. |
 
-- `start` — start a managed process, optionally with one-shot readiness monitoring.
-- `wait` — in every mode, block until exit, matching output, or timeout.
-- `list` — list all retained process records (at most 32), newest first.
-- `output` — return the output printed since the agent last looked.
-- `logs` — return file paths for stdout, stderr, and combined logs.
-- `kill` — terminate or force-kill a process.
-- `clear` — remove finished processes from the manager.
+**Start a process.** The result includes its ID, PID, and log path. A successful spawn does **not** mean the server is ready.
 
-Agent tool-call examples (not shell commands):
-
-```text
-process start "pnpm dev" name="backend-dev" readyPattern="listening on" readyTimeoutSeconds=30
-process start "pnpm test --watch" name="tests"
-process start "pnpm run overnight-tests" name="test-run" completionSummaryFile="artifacts/test-summary.txt"
-process wait id="test-run" timeoutSeconds=60
-process list
-process output id="backend-dev"
-process logs id="proc_1"
-process kill id="backend-dev"
-process kill id="proc_1" force=true
-process clear
+```json
+{"action":"start","name":"web","command":"pnpm dev"}
 ```
 
-Field rules:
+**Wait for a condition.** An output wait checks retained text and then incoming chunks, including partial lines. Check `details.wait.reason`: `matched`, `exited`, or `timeout`. To wait for a job to finish instead, omit `until` and `pattern`. A successful wait can report a failed command; check the exit outcome.
 
-- `start` requires `command` and `name`. A live process name must be unique, ignoring case. Names whose trimmed value matches `proc_<digits>` are reserved for IDs, ignoring case (for example, `proc_1` and `PROC_999`). Choose a different friendly name; invalid names are rejected before spawning or creating logs.
-- A started command must remain in the foreground. Do not include `&`, `setsid`, `coproc`, detached container flags, or daemon-mode options; the manager supervises the foreground process group. Validation also applies through package executors such as `pnpm exec`, `npm exec`, and `npx`. Package scripts are not inspected. This validation is mandatory even when bash interception is disabled.
-- In every mode, `start` accepts `readyPattern` and optional `readyTimeoutSeconds` (default 60, at most 1,800). `readyTimeoutSeconds` requires `readyPattern`. Matching is a case-insensitive substring across stdout and stderr. A match or timeout wakes the agent without stopping the process.
-- In every mode, `start` also accepts `completionSummaryFile`. Relative paths resolve from the process working directory. The process must create and manage this UTF-8 file. Completion notifications and completed waits use the same substantive report: process identity, command, success/failure/termination outcome, and summary or recent output. Each report reads the file once after the process ends; the file is not cached or managed by the extension.
-- Summary reports contain up to 128 sanitized lines, with each line limited to 512 UTF-8 bytes. When content is omitted, the last line is an omission marker. An unavailable, invalid, or empty summary produces an explicit fallback report with recent output. Both delivery paths use the same summary extraction and sanitization; wait results also apply the total content cap below. Wait timeouts and readiness results for a still-running process do not read the summary.
-- `output`, `logs`, `kill`, and `wait` require `id`.
-- `wait` accepts `until` (`"exit"` by default, or `"output"` with a case-insensitive substring `pattern`) and `timeoutSeconds` (default 60, at most 1,800). A timeout or cancelled wait does not stop the process. A successful wait operation can report a failed or terminated command; inspect the command outcome.
-- Wait content is capped at 50 KiB, including truncation notices. Structured message and matching-line previews are separately UTF-8 byte-bounded. The outcome remains visible, including command failure or termination. Truncated results point to process logs only while the record is retained; waiting does not extend log lifetime.
-- `kill` accepts `force=true` to send `SIGKILL` instead of `SIGTERM`.
-
-### Matching processes
-
-For actions that accept `id`, it must be either:
-
-- the exact process ID, such as `proc_1`
-- the exact friendly process name, such as `backend-dev`
-
-IDs take precedence over friendly names. Friendly names match case-insensitively. Reusing a finished process's name can make a name lookup ambiguous; use an exact ID in that case. Records and output cursors live only in memory and are not restored from session history; historical tool results still render.
-
-A failed lookup names the known processes, so a mistyped id does not cost an extra `list` call.
-
-### Event-driven continuation instead of polling
-
-By default, in long-lived TUI and RPC sessions:
-
-1. Call `process start`; it returns immediately and the process continues across agent turns.
-2. Do independent work if any remains. Otherwise, report that work is running and end the turn so the user remains in control.
-3. Pi automatically resumes the agent when the process ends.
-4. For a server or watcher, set `readyPattern` on `start`. Pi resumes the agent when the pattern matches, when the readiness timeout expires, or when the process exits first.
-
-Readiness monitoring is one-shot. A timeout expires only the monitor; it does not stop the process. Normally, a process that becomes ready and later exits produces both a readiness notification and an end notification.
-
-For explicit run-to-completion work, or whenever required results must be obtained before the run ends, use `process wait` instead. Print and JSON runs should wait for required results rather than rely on a future turn. If a wait times out and the result is still required, wait again. Keep each wait within the available execution time, including any caller inactivity limit; a longer tool timeout cannot extend the caller's lifetime.
-
-An active wait suppresses the automatic completion notification. For readiness, only an output wait that actually delivers the same case-insensitive marker replaces the automatic readiness notification. Different markers and exit-only waits leave readiness independent. If a matching wait times out or is cancelled before readiness, the monitor remains armed until its own deadline or the process ends. If a matching result cannot be delivered, readiness is notified instead. A notification already sent before a wait starts cannot be retracted.
-
-Wait for required results, not every process's natural exit. For a temporary dev server, start it, wait for readiness, run and wait for tests, then stop the server. A user-facing service intended to keep running needs a long-lived owning session; session shutdown still stops managed processes.
-
-Repeated `process list`, `process output`, or `process logs` calls just to check progress are an anti-pattern. Use `output` for one-off inspection or diagnosis, not polling.
-
-### Logs and output
-
-- `process output` returns what was printed since the agent's previous `output` call, and reports "no new output" instead of resending known lines.
-- `process logs` returns log file paths for deeper inspection and for the `/ps` overlay.
-- Each stdout, stderr, and combined log file keeps the latest output, up to 5 MiB. On overflow it trims to roughly 4 MiB so runaway output cannot grow without bound. Incremental reads and output waits track logical byte positions through rotations rather than relying on file size. Consumed complete lines are not replayed.
-- If rotation discards unread bytes, output resumes at retained content and reports a coverage gap. Output waits still scan retained unread bytes, but cannot rule out a pattern in discarded output. Logs are bounded tails, not a complete output archive.
-- A session retains at most 16 live processes and 32 total process records. At the total limit, a successful start evicts the oldest finished record and its logs; live records are never evicted. Use `process clear` to remove all finished records explicitly.
-- Use `output` and `logs` when the user asks, when debugging, or when investigating a specific problem.
-
-### Bash interception
-
-Whether a command runs for a long time cannot be decided from its name, so this extension does not try. Two mechanisms cover it instead:
-
-- Commands that **detach** from the session (`&`, `setsid`, `disown`, `gunicorn --daemon`, `ssh -f`, and the same through wrappers, package executors, shells, and command substitution) are blocked and routed to `process start`. Remove the detaching syntax before starting a managed process. Package option values and ordinary command arguments are not treated as executables. Bash's existing allowance for detached container commands such as `docker compose up -d` is unchanged; `process start` rejects them because the managed command must remain in the foreground.
-- Every other bash command runs normally, but a bash call that sets no `timeout` of its own gets `interception.bashTimeoutSeconds`. If it is hit, the timeout message tells the agent to restart the work with the `process` tool. A timeout the agent chose itself is never overridden.
-
-Routing long work to the tool in the first place is the job of the tool description and the prompt guidelines, which the extension re-adds to the system prompt when a custom prompt would otherwise drop them.
-
-### Killing processes
-
-- `process kill id="..."` sends `SIGTERM`.
-- `process kill id="..." force=true` sends `SIGKILL`.
-- Tool-triggered kills never notify the agent.
-
-### Runtime notes
-
-- Log files live in a temporary directory managed by the extension.
-- Background processes are cleaned up when the session shuts down.
-- Pi's native extension status area shows only the active-process count as `N procs` and clears at zero. Finished records and logs remain available through `/ps` and the process tool.
-- The `/ps` overlay reads from file-backed logs, so process output remains available without stuffing the full log into the agent context.
-
-### Development
-
-There are no Git hooks installed by this repository. Before committing or opening a PR, consider running:
-
-```bash
-pnpm typecheck
-pnpm lint
-pnpm test
+```json
+{"action":"wait","id":"web","until":"output","pattern":"Local:"}
 ```
 
-Development uses Pi 1.0.0 and its TypeBox version. The pnpm overrides keep Pi 1.0.0's internal packages on the same release; their original caret ranges can otherwise resolve to incompatible newer internals. See [packaged host smoke testing](test/QA.md#packaged-host-smoke-test) for the offline tool check on the minimum and current stable hosts.
+**Inspect recent output.** A read returns a sanitized snapshot; it doesn’t consume the lines.
 
-After dependency changes, also verify the lockfile with:
+```json
+{"action":"output","id":"web"}
+```
+
+**Stop the group.** A tool-triggered stop does not wake the agent for a second turn. An already finished process needs no signal.
+
+```json
+{"action":"kill","id":"web"}
+```
+
+**Naming and lookup:** `start` trims the name and requires it to be unique among live processes, ignoring case. Names matching `proc_<digits>` are reserved, including case variants. For lookup, Pi tries the exact ID (e.g. `proc_1`) first, then matches the name case-insensitively across retained records. Reusing a finished name can make it ambiguous: retry with the exact ID. Failed lookups name known processes or matching candidates when available.
+
+### When to wait
+
+- **No result needed yet (TUI/RPC):** Start once, do independent work, then give a short status update and end the turn. When the group exits, `pi-processes:update` resumes the agent if the tool is active. Never poll with `output`.
+- **Next step depends on the result:** Use `wait` in any mode. Wait for startup **output** before using a server; wait for **exit** to report a job’s outcome. An active wait for that process suppresses the automatic `pi-processes:update` on exit; the wait returns the outcome instead.
+- **Result needed before the run ends (print/JSON):** Wait explicitly before returning. A timeout or cancelled wait does not stop the job. If the result is still required, wait again, keeping each wait within the caller’s remaining time, including inactivity limits.
+
+### Bash timeout safety net
+
+Use `bash` for ordinary builds, tests, and installs. Use `process` for a server, watcher, worker, or job that must keep running while you continue. While `process` is active, the extension injects a **300-second timeout** into `bash` calls without a positive timeout. Only a timeout the extension injected gets the hint to switch tools. Explicit positive timeouts and their results are untouched.
+
+### Completion summary files
+
+For a noisy job, have the command write a short report before it exits. For example, if the project’s test script accepts a report path:
+
+```json
+{"action":"start","name":"browser-tests","command":"./scripts/browser-tests --report browser-summary.txt","completionSummaryFile":"browser-summary.txt"}
+```
+
+The file belongs to the caller: Pi neither creates nor deletes it. Each completion report reads it once **after exit**. It must be a regular UTF-8 text file; no JSON schema is required. Pi includes up to **128 sanitized lines**, each at most **512 UTF-8 bytes**. If it omits content, the last line is `... (completion summary content omitted)`. A missing, unreadable, invalid, or empty summary falls back to recent output. The entire `wait` result text, including any truncation notice, fits in **50 KiB**.
+
+### Runtime, logs, and limits
+
+- **Shell and directory:** The command runs in the current Pi working directory. Pi Processes prefers Bash from known system paths, then an executable absolute `$SHELL`, then `/bin/sh`.
+- **Child environment:** The child inherits the environment. `PI_SESSION_ID`, `PI_SESSION_FILE`, `PI_PROVIDER`, `PI_MODEL`, and `PI_REASONING_LEVEL` come from the current Pi context; unavailable values are omitted rather than inherited from an older session.
+- **Logs:** Each process gets one private temporary file combining stdout and stderr in arrival order. When an append would exceed **5 MiB**, up to **1 MiB** of existing output is kept alongside the new text, starting on a line boundary when possible and preserving UTF-8. This is not an archive: a later wait cannot match text already discarded before it began.
+- **Output budget:** `output` takes the last **100 lines** of retained output, bounded to **200 lines / 50 KiB** in the result. Truncated results point to the retained log file.
+- **Capacity:** A session allows **16 live processes** and **32 retained records**. At the record limit, a successful `start` evicts the oldest finished record and its log, never a live one.
+
+#### Stopping a process
+
+Keep commands in the foreground: no `&`, `nohup`, `setsid`, or daemon flags. The extension supervises the process group, not descendants that detach from it. Both `kill` and `/ps`’s `x` send `SIGTERM` to the group, then automatically send `SIGKILL` if it is still alive after five seconds. On `session_shutdown`, Pi Processes sends `SIGKILL` to remaining live groups and removes its temporary log directory.
+
+### Development and releasing
+
+Use the pnpm version pinned in `package.json`. From the repository root:
 
 ```bash
 pnpm install --frozen-lockfile --ignore-scripts
+pnpm lint
+pnpm typecheck
+pnpm test
+npm pack --dry-run
 ```
 
-### Releasing
+Development pins Pi 1.0.0 and its internal packages to test the minimum host. For packaging or compatibility changes, also run the [packaged host smoke test](test/QA.md#packaged-host-smoke-test) against the minimum and current stable Pi 1.x.
 
-1. Update `version` in `package.json` and add the release to `CHANGELOG.md`.
-2. Check what would ship: `npm pack --dry-run` (source only; no test files).
-3. Publish from `main` with a clean tree: `pnpm publish --access public`. `prepublishOnly` runs lint, typecheck, and tests first.
-4. Tag the release: `git tag v<version> && git push origin v<version>`.
+**Release checklist:**
+
+1. Update `version` in `package.json` and document the release in [CHANGELOG.md](CHANGELOG.md).
+2. Run the checks above. Confirm the tarball contains source, README, changelog, license, and package manifest, not tests.
+3. Publish from a clean `main` with `pnpm publish --access public`. `prepublishOnly` runs lint, typecheck, and tests.
+4. Tag the published commit with `git tag v<version>` and push the tag with `git push origin v<version>`.
 
 ## License
 

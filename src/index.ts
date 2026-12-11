@@ -1,6 +1,5 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { setupProcessesCommands } from "./commands";
-import { configLoader } from "./config";
 import { setupProcessesHooks } from "./hooks";
 import { ProcessManager } from "./manager";
 import { setupProcessesTools } from "./tools";
@@ -14,12 +13,8 @@ export default async function (pi: ExtensionAPI) {
     return;
   }
 
-  await configLoader.load();
-  const manager = new ProcessManager({
-    getConfiguredShellPath: () => configLoader.getConfig().execution.shellPath,
-  });
-
-  setupProcessesHooks(pi, manager, configLoader.getConfig());
+  const manager = new ProcessManager();
+  setupProcessesHooks(pi, manager);
   setupProcessesCommands(pi, manager);
 
   let toolRegistered = false;

@@ -1,5 +1,5 @@
 #!/bin/bash
-# Test script that ignores SIGTERM so force-kill paths can be verified.
+# Test script that ignores SIGTERM so automatic escalation can be verified.
 
 trap 'echo "[WARN] Ignoring SIGTERM" >&2' TERM
 

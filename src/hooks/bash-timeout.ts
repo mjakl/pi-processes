@@ -6,16 +6,18 @@
  * long-running blocks the agent forever. Guessing which commands those are from
  * their names does not work, so this hook does not guess: every unbounded bash
  * call gets a ceiling, and hitting it tells the agent where such work belongs.
- *
- * Controlled via config: `interception.bashTimeoutSeconds` (0 disables).
  */
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 const TIMEOUT_MESSAGE = /Command timed out after (\d+) seconds/;
 
-export function setupBashTimeout(pi: ExtensionAPI, timeoutSeconds: number) {
-  if (timeoutSeconds <= 0) return;
+export function setupBashTimeout(pi: ExtensionAPI, timeoutSeconds = 300) {
+  const injected = new Set<string>();
+  // A blocked or aborted call may never produce a tool_result.
+  const forgetPending = () => injected.clear();
+  pi.on("agent_end", forgetPending);
+  pi.on("session_shutdown", forgetPending);
 
   pi.on("tool_call", async (event) => {
     if (event.toolName !== "bash") return;
@@ -24,10 +26,16 @@ export function setupBashTimeout(pi: ExtensionAPI, timeoutSeconds: number) {
     const existing = event.input.timeout;
     if (typeof existing === "number" && existing > 0) return;
     event.input.timeout = timeoutSeconds;
+    injected.add(event.toolCallId);
   });
 
   pi.on("tool_result", async (event, ctx) => {
-    if (event.toolName !== "bash" || !event.isError) return;
+    if (
+      !injected.delete(event.toolCallId) ||
+      event.toolName !== "bash" ||
+      !event.isError
+    )
+      return;
     if (!pi.getActiveTools().includes("process")) return;
 
     const content = event.content;

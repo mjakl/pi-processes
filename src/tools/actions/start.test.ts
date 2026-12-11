@@ -17,8 +17,7 @@ function fakeProcess(overrides: Partial<ProcessInfo> = {}): ProcessInfo {
     status: "running",
     exitCode: null,
     success: null,
-    stdoutFile: "/tmp/stdout.log",
-    stderrFile: "/tmp/stderr.log",
+    logFile: "/tmp/proc_1.log",
     ...overrides,
   };
 }
@@ -62,7 +61,7 @@ describe("executeStart", () => {
         thinkingLevel: false,
       } as never,
     );
-    const env = manager.start.mock.calls[0][5];
+    const env = manager.start.mock.calls[0][4];
     expect(env).toMatchObject({
       PI_PROVIDER: "current",
       OTHER_VAR: "preserved",
@@ -72,34 +71,6 @@ describe("executeStart", () => {
     expect(env).not.toHaveProperty("PI_MODEL");
     expect(env).not.toHaveProperty("PI_REASONING_LEVEL");
     expect(process.env.PI_SESSION_ID).toBe("parent");
-  });
-
-  it("arms one-shot readiness monitoring during start", () => {
-    const manager = {
-      start: vi.fn(() => fakeProcess()),
-    } as const;
-
-    const result = executeStart(
-      {
-        name: "server",
-        command: "pnpm dev",
-        readyPattern: "listening on",
-        readyTimeoutSeconds: 90,
-      },
-      manager as never,
-      { cwd: process.cwd() } as never,
-    );
-
-    expect(manager.start).toHaveBeenCalledWith(
-      "server",
-      "pnpm dev",
-      process.cwd(),
-      { pattern: "listening on", timeoutMs: 90_000 },
-      undefined,
-      expect.any(Object),
-    );
-    expect(result.details.message).toContain("Readiness monitoring is armed");
-    expect(result.details.message).toContain("90s");
   });
 
   it.each([
@@ -124,7 +95,6 @@ describe("executeStart", () => {
       "tests",
       "pnpm test",
       "/work/project",
-      undefined,
       expected,
       expect.any(Object),
     );
@@ -137,8 +107,7 @@ describe("executeStart", () => {
           name: "🔥".repeat(120),
           command: '\\"'.repeat(10_000),
           cwd: `/${"🔥".repeat(1000)}`,
-          stdoutFile: `/tmp/${"🔥".repeat(1000)}`,
-          stderrFile: `/tmp/${"🔥".repeat(1000)}`,
+          logFile: `/tmp/${"🔥".repeat(1000)}`,
         }),
       ),
     } as const;
@@ -179,82 +148,6 @@ describe("executeStart", () => {
 
     expect(result.details.success).toBe(false);
     expect(result.details.message).toContain("exited during startup");
-  });
-
-  it("rejects commands that escape process-group supervision", () => {
-    const manager = { start: vi.fn() } as const;
-
-    const daemonResult = executeStart(
-      { name: "daemon", command: "setsid sleep 600 >/dev/null 2>&1 &" },
-      manager as never,
-      { cwd: process.cwd() } as never,
-    );
-    const detachedResult = executeStart(
-      { name: "compose", command: "docker compose up -d api" },
-      manager as never,
-      { cwd: process.cwd() } as never,
-    );
-    const wrappedResult = executeStart(
-      { name: "compose", command: "env docker compose up -d api" },
-      manager as never,
-      { cwd: process.cwd() } as never,
-    );
-    const daemonModeResult = executeStart(
-      { name: "gunicorn", command: "gunicorn --daemon app:server" },
-      manager as never,
-      { cwd: process.cwd() } as never,
-    );
-    const nestedResult = executeStart(
-      { name: "escape", command: "bash -c -- 'setsid -f sleep 600'" },
-      manager as never,
-      { cwd: process.cwd() } as never,
-    );
-
-    expect(daemonResult.details.success).toBe(false);
-    expect(daemonResult.details.message).toContain("stay in the foreground");
-    expect(detachedResult.details.success).toBe(false);
-    expect(wrappedResult.details.success).toBe(false);
-    expect(daemonModeResult.details.success).toBe(false);
-    expect(nestedResult.details.success).toBe(false);
-    expect(manager.start).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    "pnpm exec setsid sleep 30",
-    "npm exec -- setsid sleep 30",
-    "npx --no-install gunicorn --daemon app:server",
-    "pnpm exec docker run -d nginx",
-    "env corepack pnpm --dir 'some directory' exec docker compose up -d",
-    "npm exec --package tool -- docker run --detach nginx",
-    "npx --cache 'some directory' -p tool docker run -d nginx",
-  ])("rejects detached package executions before spawning: %s", (command) => {
-    const manager = { start: vi.fn() };
-    const result = executeStart(
-      { name: "test", command },
-      manager as never,
-      { cwd: process.cwd() } as never,
-    );
-    expect(result.details.success).toBe(false);
-    expect(manager.start).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    "pnpm exec sleep 30",
-    "npm exec -- echo setsid --detach",
-    "npx --package setsid echo --detach",
-    "env pnpm --dir setsid exec docker run nginx",
-    "pnpm exec docker run alpine echo --detach",
-    "npx --no-install gunicorn app:server",
-    "npm exec --package setsid -- docker compose up",
-  ])("accepts foreground package executions: %s", (command) => {
-    const manager = { start: vi.fn(() => fakeProcess()) };
-    const result = executeStart(
-      { name: "test", command },
-      manager as never,
-      { cwd: process.cwd() } as never,
-    );
-    expect(result.details.success).toBe(true);
-    expect(manager.start).toHaveBeenCalledOnce();
   });
 
   it("surfaces a duplicate live name as an actionable failure", () => {

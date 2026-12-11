@@ -20,9 +20,9 @@ export function compactProcessInfo(process: ProcessInfo): ProcessPreview {
 }
 
 /**
- * Name the known processes so a mistyped id does not cost an extra list call.
+ * Help the agent recover from a mistyped ID without another tool call.
  */
-export function formatUnknownProcessMessage(
+function formatUnknownProcessMessage(
   id: string,
   manager: ProcessManager,
 ): string {
@@ -44,7 +44,7 @@ export function formatUnknownProcessMessage(
   return `Process not found: ${truncateUtf8Bytes(sanitizeLine(id), 256)}.${candidates}`;
 }
 
-export function formatAmbiguousProcessMessage(
+function formatAmbiguousProcessMessage(
   id: string,
   matches: Array<Pick<ProcessInfo, "id" | "name">>,
 ): string {
@@ -61,4 +61,17 @@ export function formatAmbiguousProcessMessage(
     `Process name is ambiguous: ${truncateUtf8Bytes(sanitizeLine(id), 256)}. ` +
     `Use an exact process ID instead. Matches: ${choices}${more}`
   );
+}
+
+/** Resolve a tool argument to a record or an actionable error message. */
+export function lookupProcess(
+  id: string | undefined,
+  manager: ProcessManager,
+): ProcessInfo | string {
+  if (!id) return "Missing required parameter: id";
+  const result = manager.resolve(id);
+  if (result.ok) return result.info;
+  return result.reason === "ambiguous"
+    ? formatAmbiguousProcessMessage(id, result.matches ?? [])
+    : formatUnknownProcessMessage(id, manager);
 }

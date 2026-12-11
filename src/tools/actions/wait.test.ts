@@ -16,8 +16,7 @@ const running: ProcessInfo = {
   status: "running",
   exitCode: null,
   success: null,
-  stdoutFile: "/tmp/stdout.log",
-  stderrFile: "/tmp/stderr.log",
+  logFile: "/tmp/proc_1.log",
 };
 
 const exited: ProcessInfo = {
@@ -32,19 +31,7 @@ function fakeManager(outcome: WaitOutcome | null) {
   return {
     resolve: vi.fn(() => ({ ok: true, info: running })),
     waitFor: vi.fn(async () => outcome),
-    getCombinedOutput: vi.fn(),
-    getLogFiles: vi.fn(
-      () =>
-        ({
-          stdoutFile: running.stdoutFile,
-          stderrFile: running.stderrFile,
-          combinedFile: "/tmp/combined.log",
-        }) as {
-          stdoutFile: string;
-          stderrFile: string;
-          combinedFile: string;
-        } | null,
-    ),
+    get: vi.fn((): ProcessInfo | null => running),
     list: vi.fn(() => [running]),
   } as const;
 }
@@ -60,10 +47,7 @@ describe("executeWait", () => {
       reason: "matched",
       info: running,
       line: "listening on http://localhost:3000",
-      stream: "stdout",
-      recentOutput: [
-        { type: "stdout", text: "listening on http://localhost:3000" },
-      ],
+      recentOutput: ["listening on http://localhost:3000"],
     });
 
     const result = await executeWait(
@@ -75,7 +59,6 @@ describe("executeWait", () => {
     expect(result.details.wait?.reason).toBe("matched");
     expect(result.details.message).toContain("listening on http://localhost");
     expect(textOf(result)).toContain("Recent output:");
-    expect(manager.getCombinedOutput).not.toHaveBeenCalled();
   });
 
   it("reports when a matched process has already exited", async () => {
@@ -83,7 +66,6 @@ describe("executeWait", () => {
       reason: "matched",
       info: { ...exited, success: true, exitCode: 0 },
       line: "ready",
-      stream: "stdout",
       recentOutput: [],
     });
 
@@ -130,7 +112,7 @@ describe("executeWait", () => {
     );
   });
 
-  it("says the process ended without printing the pattern", async () => {
+  it("says the process ended without finding the pattern", async () => {
     const manager = fakeManager({
       reason: "exited",
       info: exited,
@@ -142,7 +124,7 @@ describe("executeWait", () => {
       manager as never,
     );
 
-    expect(result.details.message).toContain('without printing "listening on"');
+    expect(result.details.message).toContain('without finding "listening on"');
   });
 
   it.each([
@@ -154,10 +136,9 @@ describe("executeWait", () => {
       reason: "matched",
       info: { ...exited, name: "🔥".repeat(30_000) },
       line,
-      stream: "stdout",
-      recentOutput: [{ type: "stdout", text: line }],
+      recentOutput: [line],
     });
-    if (!retained) manager.getLogFiles.mockReturnValue(null);
+    if (!retained) manager.get.mockReturnValue(null);
     const result = await executeWait(
       { id: "server", until: "output", pattern: "READY" },
       manager as never,
@@ -174,7 +155,7 @@ describe("executeWait", () => {
     expect(textOf(result)).toContain("failed with exit code 1");
     expect(textOf(result)).toContain("matched");
     expect(textOf(result)).toContain("Wait result truncated");
-    expect(textOf(result).includes("/tmp/stdout.log")).toBe(retained);
+    expect(textOf(result).includes("/tmp/proc_1.log")).toBe(retained);
     expect(result.details.success).toBe(true);
   });
 
@@ -197,26 +178,6 @@ describe("executeWait", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
-  });
-
-  it.each([
-    "exited",
-    "timeout",
-  ] as const)("discloses incomplete pattern coverage on %s", async (reason) => {
-    const manager = fakeManager({
-      reason,
-      info: reason === "exited" ? exited : running,
-      recentOutput: [],
-      outputGap: true,
-    });
-    const result = await executeWait(
-      { id: "server", until: "output", pattern: "LOST" },
-      manager as never,
-    );
-    expect(textOf(result)).toContain("Output coverage gap");
-    expect(textOf(result)).not.toContain("without printing");
-    expect(textOf(result)).not.toContain("did not print");
-    expect(result.details.wait?.outputGap).toBe(true);
   });
 
   it("aborts when the wait is cancelled", async () => {

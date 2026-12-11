@@ -1,4 +1,4 @@
-export { hasAnsi, sanitizeLine, stripAnsi } from "./ansi";
+export { sanitizeLine } from "./ansi";
 export {
   formatRuntime,
   formatStatus,
