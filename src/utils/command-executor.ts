@@ -1,9 +1,16 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { accessSync, constants, existsSync, statSync } from "node:fs";
+import { accessSync, constants, statSync } from "node:fs";
 import { isAbsolute } from "node:path";
 
+const BASH_PATHS = [
+  "/run/current-system/sw/bin/bash",
+  "/bin/bash",
+  "/usr/bin/bash",
+  "/usr/local/bin/bash",
+];
+
 function isExecutableFile(shell: string | undefined): shell is string {
-  if (typeof shell !== "string" || !isAbsolute(shell) || !existsSync(shell)) {
+  if (typeof shell !== "string" || !isAbsolute(shell)) {
     return false;
   }
 
@@ -16,8 +23,14 @@ function isExecutableFile(shell: string | undefined): shell is string {
   }
 }
 
-export function resolveShellExecutable(shell = process.env.SHELL): string {
-  return isExecutableFile(shell) ? shell : "/bin/sh";
+export function resolveShellExecutable(
+  shell = process.env.SHELL,
+  bashPaths: readonly string[] = BASH_PATHS,
+): string {
+  return (
+    bashPaths.find(isExecutableFile) ??
+    (isExecutableFile(shell) ? shell : "/bin/sh")
+  );
 }
 
 export function spawnCommand(

@@ -156,7 +156,10 @@ describe("setupBashTimeout", () => {
     expect(result).toBeUndefined();
   });
 
-  it("forgets injected IDs on result and shutdown", async () => {
+  it.each([
+    "agent_end",
+    "session_shutdown",
+  ])("forgets pending IDs on %s", async (endEvent) => {
     const { call } = setupHarness(300);
     const event = () => ({
       toolCallId: "injected",
@@ -167,7 +170,7 @@ describe("setupBashTimeout", () => {
     await call("tool_result", { ...timedOut(300), isError: false });
     expect(await call("tool_result", timedOut(300))).toBeUndefined();
     await call("tool_call", event());
-    await call("session_shutdown", {});
+    await call(endEvent, {});
     expect(await call("tool_result", timedOut(300))).toBeUndefined();
   });
 });

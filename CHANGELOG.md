@@ -6,10 +6,10 @@
 
 - The agent tool now has four actions: `start`, `wait`, `output`, and `kill`. `list`, `logs`, and `clear` are gone. Failed lookups name known records, starts return the log path, and `/ps` still clears finished records with `c`.
 - Replace `readyPattern` / `readyTimeoutSeconds` on start with `wait` using `until: "output"` and `pattern`. There is no asynchronous readiness message. Automatic completion notifications are unchanged.
-- `output` returns the last 100 lines on every call, not the output since a previous read. One bounded plain-text `logFile` replaces the separate stream files, tagged combined log, and rotation cursors. At 5 MiB, appends start a fresh log window.
+- `output` returns the last 100 lines on every call, not the output since a previous read. One bounded plain-text `logFile` replaces the separate stream files, tagged combined log, and rotation cursors. When an append would exceed 5 MiB, the log retains up to 1 MiB of recent history alongside the new output.
 - `kill` no longer accepts `force`. One call (or one `/ps` `x`) sends `SIGTERM`, then `SIGKILL` to a surviving group after five seconds. The intermediate termination states are gone.
 - The extension no longer parses or blocks detached shell commands. Keep managed commands in the foreground. Removing `unbash` leaves no runtime dependencies beyond the host peers.
-- `~/.pi/agent/extensions/process.json` is no longer read. Output and bash timeout limits are fixed; the shell defaults to `$SHELL`, falling back to `/bin/sh`.
+- `~/.pi/agent/extensions/process.json` is no longer read. Output and bash timeout limits are fixed; commands prefer Bash from known system paths, then an executable absolute `$SHELL`, then `/bin/sh`.
 
 ### Fixed
 

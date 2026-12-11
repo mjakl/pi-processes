@@ -8,10 +8,11 @@ import {
 } from "node:fs";
 
 const MAX_LOG_BYTES = 5 * 1024 * 1024;
+const RETAIN_BYTES = 1024 * 1024;
 export const defaultTailLines = 100;
 export const maxOutputLines = 200;
 
-/** Start a fresh window at the cap. No second file or offsets survive a reset. */
+/** One capped file: on overflow, keep recent context before the new output. */
 export class ProcessLog {
   private size = 0;
   constructor(readonly path: string) {
@@ -23,9 +24,13 @@ export class ProcessLog {
       appendFileSync(this.path, bytes);
       this.size += bytes.length;
     } else {
-      const tail = utf8Tail(bytes, MAX_LOG_BYTES);
-      writeFileSync(this.path, tail);
-      this.size = tail.length;
+      const keep = Math.min(RETAIN_BYTES, MAX_LOG_BYTES - bytes.length);
+      const contents =
+        keep > 0
+          ? Buffer.concat([retainedHistory(this.path, keep), bytes])
+          : utf8Tail(bytes, MAX_LOG_BYTES);
+      writeFileSync(this.path, contents);
+      this.size = contents.length;
     }
   }
 }
@@ -36,25 +41,40 @@ export function utf8Tail(bytes: Buffer, limit: number): Buffer {
   return bytes.subarray(start);
 }
 
+function retainedHistory(path: string, limit: number): Buffer {
+  // The extra byte tells us if the suffix already starts at a line boundary.
+  const bytes = readSuffix(path, limit + 1);
+  if (bytes.length <= limit) return bytes;
+  const newline = bytes.indexOf(0x0a);
+  if (newline >= 0 && newline < bytes.length - 1)
+    return bytes.subarray(newline + 1);
+  // One long line: preserve its UTF-8 tail rather than discarding all context.
+  return utf8Tail(bytes, limit);
+}
+
+function readSuffix(path: string, maxBytes: number): Buffer {
+  const fd = openSync(path, "r");
+  try {
+    const size = fstatSync(fd).size;
+    const buffer = Buffer.alloc(Math.min(size, maxBytes));
+    const n = readSync(fd, buffer, 0, buffer.length, size - buffer.length);
+    return buffer.subarray(0, n);
+  } finally {
+    closeSync(fd);
+  }
+}
+
 /** Read only a bounded suffix, including an unterminated last line. */
 export function readTail(
   path: string,
   count = defaultTailLines,
   maxBytes = 128 * 1024,
 ) {
-  const fd = openSync(path, "r");
-  try {
-    const size = fstatSync(fd).size;
-    const buffer = Buffer.alloc(Math.min(size, maxBytes));
-    const n = readSync(fd, buffer, 0, buffer.length, size - buffer.length);
-    const text = utf8Tail(buffer.subarray(0, n), maxBytes).toString();
-    const lines = text.split("\n");
-    if (lines.at(-1) === "") lines.pop();
-    return {
-      lines: lines.slice(-count),
-      truncated: size > maxBytes || lines.length > count,
-    };
-  } finally {
-    closeSync(fd);
-  }
+  const bytes = readSuffix(path, maxBytes + 1);
+  const lines = utf8Tail(bytes, maxBytes).toString().split("\n");
+  if (lines.at(-1) === "") lines.pop();
+  return {
+    lines: lines.slice(-count),
+    truncated: bytes.length > maxBytes || lines.length > count,
+  };
 }

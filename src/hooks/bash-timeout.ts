@@ -14,9 +14,10 @@ const TIMEOUT_MESSAGE = /Command timed out after (\d+) seconds/;
 
 export function setupBashTimeout(pi: ExtensionAPI, timeoutSeconds = 300) {
   const injected = new Set<string>();
-  pi.on("session_shutdown", () => {
-    injected.clear();
-  });
+  // A blocked or aborted call may never produce a tool_result.
+  const forgetPending = () => injected.clear();
+  pi.on("agent_end", forgetPending);
+  pi.on("session_shutdown", forgetPending);
 
   pi.on("tool_call", async (event) => {
     if (event.toolName !== "bash") return;
