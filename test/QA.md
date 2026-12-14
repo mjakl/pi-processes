@@ -6,20 +6,24 @@ On a Unix-like system with Node 22.19 or newer, run the packaged extension again
 
 ```bash
 npm view @earendil-works/pi-coding-agent dist-tags.latest
-bash test/pi-host-smoke.sh 1.9.1
+bash test/pi-host-smoke.sh 1.10.0
 ```
 
-The script installs the npm tarball and each exact host with a generated lockfile and `npm ci` in separate temporary homes. It uses Pi's extension loader and tool runner in JSON mode, not a model: it checks all four process actions, a failed exit, combined output, and shutdown of a live group and its log. A test-only hook verifies the injected bash timeout is 300 seconds, then shortens the probe to one second; only the injected timeout gets the routing hint, not an explicit one-second timeout. Registry access is needed for installation only. This does not test the TUI or automatic delivery between turns.
+The script installs the npm tarball and each exact host with a generated lockfile and `npm ci` in separate temporary homes. It checks the three process actions, shutdown of a live group and removal of its log. A test hook verifies the injected bash timeout is 300 seconds, then shortens the probe to one second; only the injected timeout gets the routing hint. Registry access is needed for installation only.
 
-## Wait and asynchronous delivery
+## Automatic delivery and cancellation
 
-Run `pnpm test` for automated coverage at the tool, manager, and notification seams. The real-process tests in `src/manager.integration.test.ts` cover temporary server readiness, waiting for required tests, stopping the server, and summary delivery after descendants and logs close.
+`node test/settlement-smoke.mjs` runs just the offline CLI checks against the installed Pi and this checkout. The packaged smoke runs the same checks against both tarball installs. The fixture uses an isolated home, no credentials, and a scripted local provider. It starts real gated jobs through the tool: the slower job cannot finish until the agent has seen the first failure and its summary. Print, JSON and marked RPC must deliver each result once; ordinary RPC must settle before the job exits and resume afterward. Marked RPC also exercises a provider retry, queued follow-up, abort and SIGTERM during the hold, including process-group cleanup.
 
-For a live TUI or RPC smoke test, send this prompt to the agent with the branch's extension loaded:
+`pnpm test` also covers pending summaries, disabled tools, shutdown, and the shared deadline using fake timers. For live QA with the extension loaded, send the agent these prompts separately:
 
-> Start a managed process named `wait-probe` with command `sleep 2; printf 'READY\\n'; sleep 2; exit 7`. Explicitly wait for output `READY`, then explicitly wait for completion. Report the command's exit outcome. Do not poll with output.
+> Start managed jobs `slow` (`sleep 6; echo done`) and `fast` (`sleep 2; exit 7`). Give a short update and end your turn. Report each outcome as it arrives, without polling.
 
-Expected: the first wait matches existing or incoming `READY` output; the exit wait reports exit code 7 without a duplicate completion notification. The wait operation succeeds, but the command did not.
+Expected: `fast` fails first, then `slow` succeeds. No duplicate reports. In a durable session, you can chat between exits. In print mode the final answer should account for both jobs.
+
+> Start a temporary HTTP service on an unused loopback port. Use a short bounded HTTP request to check readiness, fetch a page, then stop it even if the request fails. Don’t infer readiness from logs.
+
+Expected: a real HTTP probe, no process output polling, and no live service or duplicate notification after `kill`.
 
 ## `/ps` overlay
 

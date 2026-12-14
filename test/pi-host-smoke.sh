@@ -27,7 +27,7 @@ printf 'Testing %s with Node %s, npm %s\n' "${archive##*/}" "$(node --version)" 
 for version in 1.0.0 "$1"; do
   mkdir -p "$work/$version/home" "$work/$version/tmp" "$work/$version/project"
   cd "$work/$version"
-  cp "$repo/test/pi-host-smoke.mjs" .
+  cp "$repo/test/"{pi-host-smoke,settlement-smoke,scripted-provider}.mjs .
   clean node --input-type=module - "$repo/package.json" "$version" "$archive" <<'JS'
 import { readFileSync, writeFileSync } from "node:fs";
 const [manifest, version, archive] = process.argv.slice(2);
@@ -48,4 +48,5 @@ JS
   clean npm ls @mjakl/pi-processes @earendil-works/pi-coding-agent \
     @earendil-works/pi-agent-core @earendil-works/pi-ai @earendil-works/pi-tui typebox
   clean node --experimental-import-meta-resolve pi-host-smoke.mjs "$version"
+  clean node settlement-smoke.mjs "$PWD/node_modules/.bin/pi" "$PWD/node_modules/@mjakl/pi-processes"
 done

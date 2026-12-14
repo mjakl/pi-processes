@@ -9,7 +9,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ManagerEvent, ProcessInfo } from "../constants";
 
 const fsMocks = vi.hoisted(() => ({ open: vi.fn() }));
@@ -21,7 +21,6 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 });
 
 import type { ProcessManager } from "../manager";
-import { executeWait } from "../tools/actions/wait";
 import { setupProcessEndHook } from "./process-end";
 
 function endedProcess(overrides: Partial<ProcessInfo> = {}): ProcessInfo {
@@ -48,13 +47,20 @@ function setupHarness(
   ],
 ) {
   let listener: ((event: ManagerEvent) => void) | undefined;
+  const jobs = new Set<string>();
+  const stopAllNow = vi.fn(() => jobs.clear());
   const manager = {
+    list: () => Array.from(jobs, (id) => ({ id, name: id, status: "running" })),
+    stopAllNow,
     onEvent: vi.fn((nextListener: (event: ManagerEvent) => void) => {
       listener = nextListener;
       return vi.fn();
     }),
   } as unknown as ProcessManager;
+  type Handler = (event: unknown, ctx: unknown) => unknown;
+  const hooks = new Map<string, Handler>();
   const pi = {
+    on: (name: string, handler: Handler) => hooks.set(name, handler),
     getActiveTools: vi.fn(() => ["bash", "process"]),
     sendMessage: vi.fn(),
   } as unknown as ExtensionAPI;
@@ -62,7 +68,7 @@ function setupHarness(
   setupProcessEndHook(pi, manager);
 
   if (!listener) throw new Error("process-end listener was not registered");
-  return { listener, pi, combinedOutput };
+  return { listener, pi, combinedOutput, jobs, hooks, stopAllNow };
 }
 
 async function notifyWithSummary(
@@ -82,40 +88,7 @@ async function notifyWithSummary(
   const content = typeof message?.content === "string" ? message.content : "";
   // Each delivery reads the caller-owned file once; it is not cached or managed.
   expect(fsMocks.open).toHaveBeenCalledOnce();
-  fsMocks.open.mockClear();
-  await expectWaitReport(
-    content,
-    endedProcess(),
-    combinedOutput,
-    completionSummaryFile,
-  );
-  expect(fsMocks.open).toHaveBeenCalledOnce();
   return { ...harness, content };
-}
-
-async function expectWaitReport(
-  notification: string,
-  info: ProcessInfo,
-  recentOutput: string[] | null,
-  completionSummaryFile?: string,
-) {
-  const result = await executeWait({ id: info.id }, {
-    resolve: () => ({ ok: true, info }),
-    get: () => null,
-    waitFor: async () => ({
-      reason: "exited",
-      info,
-      recentOutput,
-      completionSummaryFile,
-    }),
-  } as never);
-  const content = result.content[0];
-  expect(
-    content?.type === "text"
-      ? content.text.split("\n\n[Wait result truncated")[0]
-      : "",
-  ).toBe(notification.split("\n\nThis is the automatic")[0]);
-  expect(result.details.success).toBe(true);
 }
 
 describe("setupProcessEndHook", () => {
@@ -163,11 +136,6 @@ describe("setupProcessEndHook", () => {
         "This is the automatic process-end notification, so the process is finished; use process output only if you need more of what it printed.",
       ].join("\n"),
     );
-    await expectWaitReport(
-      String(message?.content),
-      endedProcess(),
-      combinedOutput,
-    );
     expect(options).toEqual({ triggerTurn: true, deliverAs: "steer" });
   });
 
@@ -198,7 +166,7 @@ describe("setupProcessEndHook", () => {
       exitCode: null,
       ending: "was terminated",
     },
-  ] as const)("shares the $status report with wait", async ({
+  ] as const)("sends a bounded $status report", async ({
     ending,
     ...outcome
   }) => {
@@ -219,7 +187,6 @@ describe("setupProcessEndHook", () => {
     expect(content).toContain(ending);
     expect(content).not.toContain("\u001b");
     expect(content).not.toContain("x".repeat(501));
-    await expectWaitReport(content, info, combinedOutput);
   });
 
   it("replaces recent output with a sanitized completion summary", async () => {
@@ -371,34 +338,6 @@ describe("setupProcessEndHook", () => {
     await vi.waitFor(() => expect(pi.sendMessage).toHaveBeenCalledTimes(1));
     const [message] = vi.mocked(pi.sendMessage).mock.calls[0] ?? [];
     expect(message?.content).toContain("process logs could not be read");
-    await expectWaitReport(String(message?.content), endedProcess(), null);
-  });
-
-  it.each([
-    "timeout",
-    "matched",
-  ] as const)("does not read an unfinished summary for %s", async (reason) => {
-    const info = endedProcess({
-      status: "running",
-      endTime: null,
-      exitCode: null,
-      success: null,
-    });
-    const result = await executeWait(
-      { id: info.id, until: "output", pattern: "ready" },
-      {
-        resolve: () => ({ ok: true, info }),
-        waitFor: async () => ({
-          reason,
-          info,
-          recentOutput: [],
-          line: "ready",
-          completionSummaryFile: "/unfinished.txt",
-        }),
-      } as never,
-    );
-    expect(result.details.wait?.reason).toBe(reason);
-    expect(fsMocks.open).not.toHaveBeenCalled();
   });
 
   it("does not enqueue or read files for tool-triggered kills", () => {
@@ -413,5 +352,281 @@ describe("setupProcessEndHook", () => {
     });
 
     expect(pi.sendMessage).not.toHaveBeenCalled();
+  });
+});
+
+function session(mode = "print", marker?: string) {
+  vi.stubEnv("PI_PROCESSES_ONE_SHOT", marker);
+  const { listener, pi, jobs, hooks, stopAllNow } = setupHarness();
+  const controller = new AbortController();
+  const ctx = {
+    mode,
+    signal: controller.signal,
+    hasPendingMessages: vi.fn(() => false),
+  };
+  const emit = (event: string, data: unknown = {}) =>
+    hooks.get(event)?.(data, ctx);
+  emit("session_start");
+  jobs.add("job");
+  return {
+    pi,
+    jobs,
+    controller,
+    ctx,
+    hooks,
+    stopAllNow,
+    exit(id = "job", completionSummaryFile?: string, triggerAgentTurn = true) {
+      jobs.delete(id);
+      listener({
+        type: "process_ended",
+        info: endedProcess({ id }),
+        recentOutput: ["failure"],
+        completionSummaryFile,
+        triggerAgentTurn,
+      });
+    },
+    end: (stopReason = "stop") =>
+      emit("agent_end", { messages: [{ role: "assistant", stopReason }] }),
+    boundary: (outcome = "completed") =>
+      emit("agent_before_settle", {
+        outcome,
+        entries: [{ type: "custom", customType: "earlier" }],
+      }),
+    call: (action: string) =>
+      emit("tool_call", { toolName: "process", input: { action } }),
+    settle: () => emit("agent_settled"),
+    shutdown: () => emit("session_shutdown"),
+  };
+}
+
+function delaySummary() {
+  let release!: () => void;
+  fsMocks.open.mockImplementationOnce(
+    () =>
+      new Promise((_, reject) => {
+        release = () => reject(new Error("unavailable"));
+      }),
+  );
+  return () => release();
+}
+
+describe("one-shot settlement", () => {
+  beforeEach(() => {
+    fsMocks.open.mockClear();
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllEnvs();
+  });
+
+  it.each([
+    ["rpc", undefined],
+    ["rpc", "true"],
+    ["tui", "1"],
+    ["sdk", "1"],
+  ])("keeps %s (marker %s) asynchronous", async (mode, marker) => {
+    const host = session(mode, marker);
+    expect(host.hooks.has("agent_before_settle")).toBe(false);
+    await host.end();
+    host.exit();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(host.pi.sendMessage).toHaveBeenCalledOnce();
+    expect(host.stopAllNow).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["json", undefined],
+    ["print", "0"],
+    ["rpc", "1"],
+  ])("resumes %s on the first failure, then drains simultaneous exits once", async (mode, marker) => {
+    const host = session(mode, marker);
+    host.jobs.add("two");
+    host.jobs.add("three");
+    const held = host.end();
+    host.exit();
+    await held;
+    expect(host.boundary()).toMatchObject({
+      continue: true,
+      entries: [
+        { customType: "earlier" },
+        {
+          type: "custom_message",
+          content: expect.stringContaining("failed with exit code 1"),
+          details: { processId: "job" },
+        },
+      ],
+    });
+    expect(host.boundary()).toBeUndefined();
+    host.exit("two");
+    host.exit("three");
+    await vi.advanceTimersByTimeAsync(0);
+    await host.end();
+    expect(host.boundary()).toMatchObject({
+      entries: [
+        {},
+        { details: { processId: "two" } },
+        { details: { processId: "three" } },
+      ],
+    });
+    await host.end();
+    expect(host.boundary()).toBeUndefined();
+    expect(host.pi.sendMessage).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("holds for a pending summary even when there are no live jobs", async () => {
+    const host = session();
+    const release = delaySummary();
+    host.exit("job", "summary");
+    const done = vi.fn();
+    const held = Promise.resolve(host.end()).then(done);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(done).not.toHaveBeenCalled();
+    release();
+    await held;
+    expect(host.boundary()).toMatchObject({
+      entries: [
+        {},
+        { content: expect.stringContaining("Completion summary unavailable") },
+      ],
+    });
+  });
+
+  it.each([
+    "error",
+    "length",
+    "aborted",
+    "toolUse",
+  ])("does not hold or force a continuation after %s; retains reports across retries", async (reason) => {
+    const host = session();
+    await host.end(reason);
+    host.exit();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(host.boundary()).toBeUndefined();
+    await host.end();
+    expect(host.boundary("error")).toBeUndefined();
+    expect(host.boundary()).toMatchObject({ continue: true });
+  });
+
+  it("does not hold or deliver for an already aborted run or disabled tool", async () => {
+    const aborted = session();
+    aborted.controller.abort();
+    await aborted.end();
+    aborted.exit();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(aborted.boundary()).toBeUndefined();
+
+    const disabled = session();
+    vi.mocked(disabled.pi.getActiveTools).mockReturnValue([]);
+    await disabled.end();
+    disabled.exit("job", "unused.txt");
+    expect(fsMocks.open).not.toHaveBeenCalled();
+    expect(disabled.boundary()).toBeUndefined();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("does not let a slow summary delay another job or disappear between turns", async () => {
+    const host = session();
+    host.jobs.add("fast");
+    const release = delaySummary();
+    host.exit("job", "summary");
+    const first = host.end();
+    host.exit("fast");
+    await first;
+    expect(host.boundary()).toMatchObject({
+      entries: [{}, { details: { processId: "fast" } }],
+    });
+    const second = host.end();
+    release();
+    await second;
+    expect(host.boundary()).toMatchObject({
+      entries: [{}, { details: { processId: "job" } }],
+    });
+    expect(host.boundary()).toBeUndefined();
+  });
+
+  it("yields to queued work before and during a hold", async () => {
+    const host = session();
+    host.ctx.hasPendingMessages.mockReturnValueOnce(true);
+    await host.end();
+    const held = host.end();
+    host.ctx.hasPendingMessages.mockReturnValue(true);
+    await vi.advanceTimersByTimeAsync(500);
+    await held;
+    expect(host.boundary()).toBeUndefined();
+    host.ctx.hasPendingMessages.mockReturnValue(false);
+    host.exit();
+    await host.end();
+    expect(host.boundary()).toMatchObject({ continue: true });
+  });
+
+  it.each([
+    "abort",
+    "shutdown",
+    "disable",
+    "silent kill",
+  ])("releases on %s without sending or continuing", async (action) => {
+    const host = session();
+    const held = host.end();
+    if (action === "abort") host.controller.abort();
+    if (action === "shutdown") host.shutdown();
+    if (action === "disable") {
+      vi.mocked(host.pi.getActiveTools).mockReturnValue([]);
+      await vi.advanceTimersByTimeAsync(500);
+    }
+    if (action === "silent kill") host.exit("job", undefined, false);
+    await held;
+    expect(vi.getTimerCount()).toBe(0);
+    expect(host.boundary()).toBeUndefined();
+    host.settle();
+    expect(host.jobs.size).toBe(0);
+    expect(host.pi.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it("discards a late report on abort and does not resurrect it on another prompt", async () => {
+    const host = session();
+    const held = host.end();
+    host.exit();
+    host.controller.abort();
+    await held;
+    host.settle();
+    await vi.advanceTimersByTimeAsync(0);
+    host.ctx.signal = new AbortController().signal;
+    await host.end();
+    expect(host.boundary()).toBeUndefined();
+  });
+
+  it("shares one deadline across exits, stops forgotten services and reports the timeout once", async () => {
+    const host = session();
+    host.jobs.add("server");
+    const first = host.end();
+    await vi.advanceTimersByTimeAsync(8 * 60_000);
+    host.exit();
+    await first;
+    expect(host.boundary()).toMatchObject({ continue: true });
+    const second = host.end();
+    await vi.advanceTimersByTimeAsync(60_000);
+    await second;
+    expect(host.stopAllNow).toHaveBeenCalledOnce();
+    expect(host.boundary()).toMatchObject({
+      continue: true,
+      entries: [
+        {},
+        {
+          content: expect.stringMatching(
+            /timeout.*server.*termination.*long-lived/,
+          ),
+        },
+      ],
+    });
+    host.exit("server");
+    expect(host.call("start")).toMatchObject({ block: true });
+    expect(host.call("output")).toBeUndefined();
+    await host.end();
+    expect(host.boundary()).toBeUndefined();
+    expect(vi.getTimerCount()).toBe(0);
+    host.settle();
+    expect(host.call("start")).toBeUndefined();
   });
 });

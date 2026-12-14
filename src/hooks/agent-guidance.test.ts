@@ -15,7 +15,7 @@ type PromptTool = Pick<
   "description" | "promptSnippet" | "promptGuidelines"
 >;
 
-function setupHarness(defaultWait = false) {
+function setupHarness() {
   let tool: PromptTool | undefined;
   let activeTools = ["bash", "process"];
   let handler:
@@ -37,7 +37,7 @@ function setupHarness(defaultWait = false) {
     },
   } as unknown as ExtensionAPI;
 
-  setupProcessesTools(pi, {} as ProcessManager, { defaultWait });
+  setupProcessesTools(pi, {} as ProcessManager);
   setupAgentGuidance(pi);
   if (!handler || !tool) throw new Error("Tool or hook was not registered");
   const hook = handler;
@@ -76,7 +76,7 @@ describe("process prompt composition", () => {
       false,
       true,
     ])("keeps mechanics only in the tool description (custom prompt: %s)", async (custom) => {
-      const harness = setupHarness(mode === "print" || mode === "json");
+      const harness = setupHarness();
       const composed = await harness.compose(
         mode,
         custom ? "Custom agent prompt." : undefined,
@@ -103,10 +103,9 @@ describe("process prompt composition", () => {
       // These contracts must remain reachable without restoring them into
       // custom prompts or duplicating them in Pi's default guidelines.
       for (const contract of [
-        mode === "print" || mode === "json"
-          ? "before ending this run"
-          : "end your turn",
-        "A wait timeout leaves the process running",
+        "end your turn",
+        "bounded probe of the actual endpoint",
+        "Stop temporary services",
       ]) {
         expect(composed.description).toContain(contract);
         expect(composed.systemPrompt).not.toContain(contract);

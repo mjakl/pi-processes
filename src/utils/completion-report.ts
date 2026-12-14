@@ -9,7 +9,6 @@ const MAX_COMPLETION_SUMMARY_LINE_BYTES = 512;
 const COMPLETION_SUMMARY_OMISSION_MARKER =
   "... (completion summary content omitted)";
 
-/** Shared substantive report; callers add only delivery-specific context. */
 export async function buildCompletionReport(
   info: ProcessInfo,
   recentOutput: string[] | null,
@@ -42,7 +41,7 @@ export async function buildCompletionReport(
   return lines.join("\n");
 }
 
-export function formatRecentOutput(recentOutput: string[] | null): string[] {
+function formatRecentOutput(recentOutput: string[] | null): string[] {
   if (recentOutput === null) {
     return [
       "",

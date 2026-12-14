@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Breaking changes
+
+- `process` now supports only `start`, `output`, and `kill`. Remove `wait`, `until`, `pattern`, and `timeoutSeconds`. End the turn for an automatic exit report; check readiness with a bounded probe of the actual service and stop temporary services after use.
+- Print, JSON, and RPC workers explicitly marked `PI_PROCESSES_ONE_SHOT=1` stay open for the next completion, with a shared nine-minute hold budget per prompt. Timeout requests immediate cleanup and one final report. External inactivity and wall-clock limits still apply. Durable sessions keep asynchronous notifications.
+
 ## 4.0.0
 
 ### Breaking changes

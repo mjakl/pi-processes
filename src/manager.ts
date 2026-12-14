@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
@@ -9,8 +9,6 @@ import type {
   ManagerEvent,
   ProcessInfo,
   ResolveProcessResult,
-  WaitOutcome,
-  WaitUntil,
 } from "./constants";
 import { isProcessAlive, isProcessGroupAlive, killProcessGroup } from "./utils";
 import { spawnCommand } from "./utils/command-executor";
@@ -20,18 +18,13 @@ interface ManagedProcess extends ProcessInfo {
   lastSignalSent: NodeJS.Signals | null;
   triggerAgentTurnOnEnd: boolean;
   completionSummaryFile?: string;
-  activeWaits: number;
-  retired: boolean;
   leaderExited: boolean;
   leaderClosed: boolean;
   leaderExitCode: number | null;
   leaderExitSignal: NodeJS.Signals | null;
   logError: boolean;
-  endWaiters: Set<() => void>;
-  outputWaiters: Set<(chunk: string) => void>;
+  finishKillGrace?: () => void;
 }
-
-type WaitEvent = "exited" | "timeout" | "cancelled" | { line: string };
 
 const MAX_LIVE_PROCESSES = 16;
 const MAX_RETAINED_PROCESSES = 32;
@@ -42,7 +35,6 @@ export class ProcessManager {
   private events = new EventEmitter();
   private watcher: ReturnType<typeof setInterval> | null = null;
   private disposed = false;
-  private cleanupAbortController = new AbortController();
   private killOperations = new Map<string, Promise<KillResult>>();
   constructor(private readonly options: { killGraceMs?: number } = {}) {}
 
@@ -101,8 +93,7 @@ export class ProcessManager {
     managed.exitCode = killed ? null : managed.leaderExitCode;
     managed.success = !killed && managed.leaderExitCode === 0;
     managed.status = killed ? "killed" : "exited";
-    const triggerAgentTurn =
-      managed.triggerAgentTurnOnEnd && managed.activeWaits === 0;
+    const triggerAgentTurn = managed.triggerAgentTurnOnEnd;
     // Capture the report before UI listeners can clear the finished record.
     const event: ManagerEvent = {
       type: "process_ended",
@@ -113,7 +104,7 @@ export class ProcessManager {
         : null,
       completionSummaryFile: managed.completionSummaryFile,
     };
-    for (const waiter of managed.endWaiters) waiter();
+    managed.finishKillGrace?.();
     if (![...this.processes.values()].some((p) => p.status === "running"))
       this.stopWatcher();
     this.emit({ type: "processes_changed" });
@@ -122,8 +113,7 @@ export class ProcessManager {
 
   private retire(managed: ManagedProcess): void {
     this.processes.delete(managed.id);
-    managed.retired = true;
-    if (managed.activeWaits === 0) removeLog(managed.logFile);
+    removeLog(managed.logFile);
   }
 
   start(
@@ -194,15 +184,11 @@ export class ProcessManager {
       lastSignalSent: null,
       triggerAgentTurnOnEnd: true,
       completionSummaryFile,
-      activeWaits: 0,
-      retired: false,
       leaderExited: false,
       leaderClosed: false,
       leaderExitCode: null,
       leaderExitSignal: null,
       logError: false,
-      endWaiters: new Set(),
-      outputWaiters: new Set(),
     };
 
     const append = (text: string) => {
@@ -212,7 +198,6 @@ export class ProcessManager {
       } catch {
         managed.logError = true;
       }
-      for (const waiter of managed.outputWaiters) waiter(text);
     };
     for (const stream of [child.stdout, child.stderr]) {
       const decoder = new StringDecoder("utf8");
@@ -290,81 +275,17 @@ export class ProcessManager {
     }
   }
 
-  async waitFor(
-    id: string,
-    opts: {
-      until: WaitUntil;
-      pattern?: string;
-      timeoutMs: number;
-      abortSignal?: AbortSignal;
-    },
-  ): Promise<WaitOutcome | null> {
-    const managed = this.processes.get(id);
-    if (!managed) return null;
-    const signal = opts.abortSignal
-      ? AbortSignal.any([opts.abortSignal, this.cleanupAbortController.signal])
-      : this.cleanupAbortController.signal;
-    managed.activeWaits++;
-    try {
-      const inspect =
-        opts.until === "output" ? outputMatcher(opts.pattern ?? "") : undefined;
-      // The snapshot and subscription are synchronous, just like append: a
-      // child data event cannot land between this scan and installing the waiter.
-      let line: string | undefined;
-      if (inspect && !signal.aborted) {
-        if (managed.logError) return null;
-        try {
-          line = inspect(readFileSync(managed.logFile, "utf8"));
-        } catch {
-          return null;
-        }
-      }
-      const event =
-        line !== undefined
-          ? { line }
-          : await this.awaitEvent(managed, opts.timeoutMs, signal, inspect);
-      const info = this.toProcessInfo(managed);
-      if (event === "cancelled") return { reason: event, info };
-      const report = {
-        info,
-        recentOutput: this.tail(managed, 20)?.lines ?? null,
-        completionSummaryFile: managed.completionSummaryFile,
-      };
-      return typeof event === "object"
-        ? { reason: "matched", ...event, ...report }
-        : { reason: event, ...report };
-    } finally {
-      managed.activeWaits--;
-      if (managed.retired && !managed.activeWaits) removeLog(managed.logFile);
-    }
-  }
-
-  private awaitEvent(
-    managed: ManagedProcess,
-    ms: number,
-    signal: AbortSignal,
-    inspect?: (chunk: string) => string | undefined,
-  ): Promise<WaitEvent> {
-    if (signal.aborted) return Promise.resolve("cancelled");
-    if (managed.status !== "running") return Promise.resolve("exited");
+  private waitForClose(managed: ManagedProcess, ms: number): Promise<void> {
+    if (this.disposed || managed.status !== "running") return Promise.resolve();
+    // Concurrent kills share one operation, hence one grace timer per group.
     return new Promise((resolve) => {
-      const finish = (reason: WaitEvent) => {
+      const finish = () => {
         clearTimeout(timer);
-        managed.endWaiters.delete(end);
-        managed.outputWaiters.delete(output);
-        signal.removeEventListener("abort", abort);
-        resolve(reason);
+        managed.finishKillGrace = undefined;
+        resolve();
       };
-      const end = () => finish("exited");
-      const abort = () => finish("cancelled");
-      const output = (chunk: string) => {
-        const line = inspect?.(chunk);
-        if (line !== undefined) finish({ line });
-      };
-      const timer = setTimeout(() => finish("timeout"), ms);
-      managed.endWaiters.add(end);
-      if (inspect) managed.outputWaiters.add(output);
-      signal.addEventListener("abort", abort, { once: true });
+      const timer = setTimeout(finish, ms);
+      managed.finishKillGrace = finish;
     });
   }
 
@@ -389,9 +310,8 @@ export class ProcessManager {
     notifyOnEnd: boolean,
   ): Promise<KillResult> {
     managed.triggerAgentTurnOnEnd = notifyOnEnd;
-    const shutdown = this.cleanupAbortController.signal;
     for (const signal of ["SIGTERM", "SIGKILL"] as const) {
-      if (shutdown.aborted) return { ok: false, reason: "cancelled" };
+      if (this.disposed) return { ok: false, reason: "cancelled" };
       if (this.isManagedGroupAlive(managed)) {
         try {
           killProcessGroup(managed.pid, signal);
@@ -404,12 +324,11 @@ export class ProcessManager {
         }
       }
       this.finalizeIfGroupEnded(managed);
-      await this.awaitEvent(
+      await this.waitForClose(
         managed,
         signal === "SIGTERM" ? (this.options.killGraceMs ?? 5000) : 1000,
-        shutdown,
       );
-      if (shutdown.aborted) return { ok: false, reason: "cancelled" };
+      if (this.disposed) return { ok: false, reason: "cancelled" };
       this.finalizeIfGroupEnded(managed);
       if (managed.status !== "running")
         return { ok: true, info: this.toProcessInfo(managed) };
@@ -435,12 +354,15 @@ export class ProcessManager {
     return cleared;
   }
 
-  private shutdownKillAll(): void {
+  /** Best-effort teardown without notifications; logs survive until cleanup. */
+  stopAllNow(): void {
     for (const p of this.processes.values()) {
       if (p.status !== "running") continue;
+      p.triggerAgentTurnOnEnd = false;
       if (!this.isManagedGroupAlive(p)) continue;
       try {
         killProcessGroup(p.pid, "SIGKILL");
+        p.lastSignalSent = "SIGKILL";
       } catch {
         // Ignore - process may already be dead
       }
@@ -457,10 +379,10 @@ export class ProcessManager {
   cleanup(): void {
     if (this.disposed) return;
     this.disposed = true;
-    this.cleanupAbortController.abort();
+    for (const managed of this.processes.values()) managed.finishKillGrace?.();
     this.stopWatcher();
     this.events.removeAllListeners("event");
-    this.shutdownKillAll();
+    this.stopAllNow();
 
     if (this.logDir) {
       try {
@@ -487,26 +409,6 @@ export class ProcessManager {
       logFile: managed.logFile,
     };
   }
-}
-
-/** Match literal text across chunk boundaries without buffering an unbounded line. */
-function outputMatcher(pattern: string) {
-  const literal = new RegExp(
-    pattern.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
-    "iu",
-  );
-  let suffix = "";
-  return (chunk: string) => {
-    const text = suffix + chunk;
-    const hit = literal.exec(text);
-    if (hit) {
-      const start = text.lastIndexOf("\n", hit.index - 1) + 1;
-      const end = text.indexOf("\n", hit.index + hit[0].length);
-      return text.slice(start, end === -1 ? undefined : end);
-    }
-    suffix = text.slice(-Math.max(512, pattern.length));
-    return undefined;
-  };
 }
 
 function removeLog(path: string) {

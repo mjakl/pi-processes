@@ -29,7 +29,7 @@ export function setupBashTimeout(pi: ExtensionAPI, timeoutSeconds = 300) {
     injected.add(event.toolCallId);
   });
 
-  pi.on("tool_result", async (event, ctx) => {
+  pi.on("tool_result", async (event) => {
     if (
       !injected.delete(event.toolCallId) ||
       event.toolName !== "bash" ||
@@ -42,17 +42,12 @@ export function setupBashTimeout(pi: ExtensionAPI, timeoutSeconds = 300) {
     const last = content.at(-1);
     if (last?.type !== "text" || !TIMEOUT_MESSAGE.test(last.text)) return;
 
-    const nextStep =
-      ctx.mode === "print" || ctx.mode === "json"
-        ? "Then use process wait for required results before ending this run; a wait timeout leaves the process running."
-        : "The managed process continues across turns and notifies the agent automatically. Normally, do independent work or end your turn; use process wait instead for explicit run-to-completion work or required results before this run ends.";
-
     return {
       content: [
         ...content.slice(0, -1),
         {
           ...last,
-          text: `${last.text}\n\nIf this command is meant to keep running, or needs longer, start it with the process tool instead; bash blocks the conversation. ${nextStep} process({ action: "start", name: "<name>", command: "<command>" })`,
+          text: `${last.text}\n\nIf this command is meant to keep running, or needs longer, start it with the process tool instead; bash blocks the conversation. Do independent work, then end your turn. The agent gets an automatic exit report. process({ action: "start", name: "<name>", command: "<command>" })`,
         },
       ],
     };
