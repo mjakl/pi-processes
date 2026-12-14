@@ -461,206 +461,31 @@ describe("ProcessManager", () => {
     expect(ended?.recentOutput).toEqual(["final output"]);
   });
 
-  it("preserves an active wait while evicting its finished record", async () => {
-    const oldest = manager.start("oldest", "sleep 60", process.cwd());
-    for (let index = 1; index < 32; index++) {
-      manager.start(`process-${index}`, "true", process.cwd());
-      children[index].emit("close", 0, null);
-    }
-    const logs = oldest.logFile;
-    let logsExistedDuringEviction = false;
-    let replacementStarted = false;
-    manager.onEvent((event) => {
-      if (
-        event.type === "processes_changed" &&
-        manager.get(oldest.id)?.status === "exited" &&
-        !replacementStarted
-      ) {
-        replacementStarted = true;
-        manager.start("replacement", "sleep 60", process.cwd());
-        logsExistedDuringEviction =
-          manager.get(oldest.id) === null && existsSync(logs);
-      }
-    });
-
-    const pending = manager.waitFor(oldest.id, {
-      until: "output",
-      pattern: "final marker",
-      timeoutMs: 5000,
-    });
-    await vi.advanceTimersByTimeAsync(10);
-    children[0].stdout.emit("data", Buffer.from("final marker\n"));
-    children[0].emit("close", 0, null);
-    await vi.advanceTimersByTimeAsync(10);
-    const result = await pending;
-
-    expect(replacementStarted).toBe(true);
-    expect(logsExistedDuringEviction).toBe(true);
-    expect(result).toMatchObject({
-      reason: "matched",
-      recentOutput: ["final marker"],
-    });
-    expect(manager.list()).toHaveLength(32);
-    expect(!existsSync(logs)).toBe(true);
-  });
-
-  it("waits for a process to exit", async () => {
-    const proc = manager.start("tests", "pnpm test", process.cwd());
-
-    const pending = manager.waitFor(proc.id, {
-      until: "exit",
-      timeoutMs: 5000,
-    });
-    children[0].emit("close", 0, null);
-    await vi.advanceTimersByTimeAsync(10);
-
-    expect(await pending).toMatchObject({
-      reason: "exited",
-      info: { status: "exited", exitCode: 0 },
-    });
-  });
-
-  it("suppresses duplicate end notifications while a wait is active", async () => {
-    const events: ManagerEvent[] = [];
-    manager.onEvent((event) => {
-      if (event.type === "process_ended") events.push(event);
-    });
-    const proc = manager.start("tests", "pnpm test", process.cwd());
-    const pending = manager.waitFor(proc.id, {
-      until: "exit",
-      timeoutMs: 5000,
-    });
-
-    children[0].emit("close", 0, null);
-    await vi.advanceTimersByTimeAsync(10);
-
-    await expect(pending).resolves.toMatchObject({ reason: "exited" });
-    expect(events).toContainEqual(
+  it("stops one-shot groups immediately without a second notification and retains output", () => {
+    const proc = manager.start("server", "pnpm dev", process.cwd());
+    const listener = vi.fn();
+    manager.onEvent(listener);
+    children[0].stdout.emit("data", Buffer.from("diagnostic\n"));
+    mocks.isProcessGroupAlive.mockReturnValue(true);
+    manager.stopAllNow();
+    expect(mocks.killProcessGroup).toHaveBeenCalledWith(proc.pid, "SIGKILL");
+    mocks.isProcessGroupAlive.mockReturnValue(false);
+    children[0].emit("close", null, "SIGKILL");
+    expect(listener).toHaveBeenCalledWith(
       expect.objectContaining({
         type: "process_ended",
         triggerAgentTurn: false,
       }),
     );
+    expect(manager.getOutput(proc.id)?.lines).toEqual(["diagnostic"]);
   });
 
-  it("returns immediately for a process that already finished", async () => {
-    const proc = manager.start("tests", "pnpm test", process.cwd());
-    children[0].emit("close", 0, null);
-
-    expect(
-      await manager.waitFor(proc.id, { until: "exit", timeoutMs: 5000 }),
-    ).toMatchObject({ reason: "exited" });
-  });
-
-  it("reports a timeout while the process keeps running", async () => {
+  it("cancels the kill grace period on shutdown", async () => {
     const proc = manager.start("server", "pnpm dev", process.cwd());
     mocks.isProcessGroupAlive.mockReturnValue(true);
-
-    const pending = manager.waitFor(proc.id, {
-      until: "exit",
-      timeoutMs: 1000,
-    });
-    await vi.advanceTimersByTimeAsync(1000);
-
-    expect(await pending).toMatchObject({
-      reason: "timeout",
-      info: { status: "running" },
-    });
-  });
-
-  it("matches output printed before and after the wait starts", async () => {
-    const proc = manager.start("server", "pnpm dev", process.cwd());
-    children[0].stdout.emit("data", Buffer.from("Listening on :3000\n"));
-
-    expect(
-      await manager.waitFor(proc.id, {
-        until: "output",
-        pattern: "listening on",
-        timeoutMs: 5000,
-      }),
-    ).toMatchObject({ reason: "matched" });
-
-    const later = manager.waitFor(proc.id, {
-      until: "output",
-      pattern: "compiled",
-      timeoutMs: 5000,
-    });
-    await vi.advanceTimersByTimeAsync(200);
-    children[0].stderr.emit("data", Buffer.from("compiled with warnings\n"));
-    await vi.advanceTimersByTimeAsync(200);
-
-    expect(await later).toMatchObject({
-      reason: "matched",
-      line: "compiled with warnings",
-    });
-  });
-
-  it("matches a literal spanning the snapshot and incoming UTF-8 chunks", async () => {
-    const proc = manager.start("server", "fake", process.cwd());
-    const emoji = Buffer.from("🔥");
-    const stream = children[0].stderr;
-    stream.emit("data", Buffer.from("almost\nListen [.*] "));
-    stream.emit("data", emoji.subarray(0, 2));
-    const pending = manager.waitFor(proc.id, {
-      until: "output",
-      pattern: "LISTEN [.*] 🔥",
-      timeoutMs: 1000,
-    });
-    stream.emit("data", emoji.subarray(2));
-    children[0].emit("close", 0, null);
-    expect(await pending).toMatchObject({
-      reason: "matched",
-      line: "Listen [.*] 🔥",
-    });
-  });
-
-  it("stops waiting for output when the process ends first", async () => {
-    const proc = manager.start("server", "pnpm dev", process.cwd());
-
-    const pending = manager.waitFor(proc.id, {
-      until: "output",
-      pattern: "listening on",
-      timeoutMs: 5000,
-    });
-    await vi.advanceTimersByTimeAsync(200);
-    children[0].emit("close", 1, null);
-    await vi.advanceTimersByTimeAsync(200);
-
-    expect(await pending).toMatchObject({ reason: "exited" });
-  });
-
-  it("stops waiting when the caller aborts", async () => {
-    const proc = manager.start("server", "pnpm dev", process.cwd());
-    mocks.isProcessGroupAlive.mockReturnValue(true);
-    const controller = new AbortController();
-
-    const pending = manager.waitFor(proc.id, {
-      until: "exit",
-      timeoutMs: 60_000,
-      abortSignal: controller.signal,
-    });
-    controller.abort();
-    await vi.advanceTimersByTimeAsync(10);
-
-    expect(await pending).toMatchObject({ reason: "cancelled" });
-  });
-
-  it("cancels pending waits during cleanup", async () => {
-    const proc = manager.start("server", "pnpm dev", process.cwd());
-    mocks.isProcessGroupAlive.mockReturnValue(true);
-    const pending = manager.waitFor(proc.id, {
-      until: "exit",
-      timeoutMs: 60_000,
-    });
-
+    const pending = manager.kill(proc.id);
     manager.cleanup();
-
-    await expect(pending).resolves.toMatchObject({ reason: "cancelled" });
-  });
-
-  it("reports an unknown process instead of waiting forever", async () => {
-    expect(
-      await manager.waitFor("proc_404", { until: "exit", timeoutMs: 1000 }),
-    ).toBeNull();
+    await expect(pending).resolves.toEqual({ ok: false, reason: "cancelled" });
+    expect(vi.getTimerCount()).toBe(0);
   });
 });

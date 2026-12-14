@@ -82,7 +82,7 @@ function resultText({ result }) {
 async function start(name, command) {
   const outcome = await call("process", { action: "start", name, command });
   assert.equal(outcome.isError, false, resultText(outcome));
-  assert.match(resultText(outcome), /before ending this run/);
+  assert.match(resultText(outcome), /end your turn/);
   const logFile = resultText(outcome).match(/^Log: (.+)$/m)?.[1];
   assert.ok(logFile);
   return { ...outcome.result.details.process, logFile };
@@ -109,37 +109,12 @@ try {
     /start it with the process tool instead/,
   );
 
-  const { id, pid } = await start(
-    "wait-probe",
-    "sleep 1; echo captured-stdout; echo captured-stderr >&2; exit 7",
-  );
-  process.kill(pid, 0);
-  const done = await call("process", {
-    action: "wait",
-    id,
-    until: "exit",
-    timeoutSeconds: 5,
-  });
-  assert.equal(done.isError, false, resultText(done));
-  assert.equal(done.result.details.action, "wait");
-  assert.match(resultText(done), /failed with exit code 7/);
-  assert.match(resultText(done), /^captured-stdout$/m);
-  assert.match(resultText(done), /^captured-stderr$/m);
-
-  const output = () => call("process", { action: "output", id });
+  const server = await start("server", "exec sleep 30");
+  process.kill(server.pid, 0);
+  const output = () => call("process", { action: "output", id: server.id });
   const tail = resultText(await output());
-  assert.match(tail, /captured-stdout/);
-  assert.match(tail, /captured-stderr/);
+  assert.match(tail, /server.*running/);
   assert.equal(resultText(await output()), tail);
-  const server = await start("server", "echo Listening; exec sleep 30");
-  const matched = await call("process", {
-    action: "wait",
-    id: server.id,
-    until: "output",
-    pattern: "LISTENING",
-    timeoutSeconds: 2,
-  });
-  assert.equal(matched.result.details.wait.reason, "matched");
   const killed = await call("process", { action: "kill", id: server.id });
   assert.equal(killed.isError, false, resultText(killed));
   assert.throws(() => process.kill(-server.pid, 0), { code: "ESRCH" });
@@ -167,5 +142,5 @@ for (let attempt = 0; ; attempt++) {
   await delay(50);
 }
 console.log(
-  `Pi ${version}: verified injected vs explicit bash timeouts and start/wait/output/kill; shutdown stopped the live process and removed its logs.`,
+  `Pi ${version}: verified injected vs explicit bash timeouts and start/output/kill; shutdown stopped the live process and removed its logs.`,
 );

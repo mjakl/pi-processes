@@ -16,13 +16,5 @@ export default async function (pi: ExtensionAPI) {
   const manager = new ProcessManager();
   setupProcessesHooks(pi, manager);
   setupProcessesCommands(pi, manager);
-
-  let toolRegistered = false;
-  pi.on("session_start", (_event, ctx) => {
-    if (toolRegistered) return;
-    toolRegistered = true;
-    setupProcessesTools(pi, manager, {
-      defaultWait: ctx.mode === "print" || ctx.mode === "json",
-    });
-  });
+  setupProcessesTools(pi, manager);
 }

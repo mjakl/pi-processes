@@ -7,8 +7,6 @@ export type {
   ProcessPreview,
   ProcessStatus,
   ResolveProcessResult,
-  WaitOutcome,
-  WaitUntil,
 } from "./types";
 
 export { MESSAGE_TYPE_PROCESS_UPDATE } from "./types";

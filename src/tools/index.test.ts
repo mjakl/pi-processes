@@ -25,10 +25,7 @@ interface CapturedTool {
   ) => { render: (width: number) => string[] };
 }
 
-function captureTool(
-  manager: ProcessManager,
-  defaultWait = false,
-): CapturedTool {
+function captureTool(manager: ProcessManager): CapturedTool {
   let captured: CapturedTool | undefined;
   setupProcessesTools(
     {
@@ -37,7 +34,6 @@ function captureTool(
       },
     } as never,
     manager,
-    { defaultWait },
   );
   if (!captured) throw new Error("Tool was not registered");
   return captured;
@@ -49,42 +45,12 @@ describe("process tool contract", () => {
     const action = tool.parameters.properties.action;
 
     expect(action.type).toBe("string");
-    expect(action.enum).toEqual(["start", "wait", "output", "kill"]);
+    expect(action.enum).toEqual(["start", "output", "kill"]);
     expect(Object.keys(tool.parameters.properties).sort()).toEqual(
-      [
-        "action",
-        "command",
-        "name",
-        "completionSummaryFile",
-        "id",
-        "until",
-        "pattern",
-        "timeoutSeconds",
-      ].sort(),
+      ["action", "command", "name", "completionSummaryFile", "id"].sort(),
     );
     expect(action.anyOf).toBeUndefined();
     expect(tool.executionMode).toBe("sequential");
-  });
-
-  it("exposes the same four-action schema in every mode", () => {
-    const interactive = captureTool({} as ProcessManager);
-    const noninteractive = captureTool({} as ProcessManager, true);
-
-    expect(interactive.parameters.properties.action.enum).toContain("wait");
-    expect(noninteractive.parameters.properties.action.enum).toContain("wait");
-    expect("until" in interactive.parameters.properties).toBe(true);
-    expect("until" in noninteractive.parameters.properties).toBe(true);
-    expect("completionSummaryFile" in interactive.parameters.properties).toBe(
-      true,
-    );
-    expect(
-      "completionSummaryFile" in noninteractive.parameters.properties,
-    ).toBe(true);
-    expect(interactive.parameters).toEqual(noninteractive.parameters);
-    expect(noninteractive.description).toContain("before ending this run");
-    expect(interactive.promptGuidelines).toEqual(
-      noninteractive.promptGuidelines,
-    );
   });
 
   it("keeps the static contract compact", () => {
@@ -103,11 +69,16 @@ describe("process tool contract", () => {
         command: "pnpm test",
         timeoutSeconds: 30,
       },
-      'Parameter "timeoutSeconds" is not valid for start; use it only with wait',
+      "Unknown process parameter: timeoutSeconds",
+    ],
+    [{ action: "wait", id: "tests" }, "Unknown process action: wait"],
+    [
+      { action: "output", id: "tests", pattern: "ready" },
+      "Unknown process parameter: pattern",
     ],
     [
-      { action: "wait", id: "tests", completionSummaryFile: "summary.txt" },
-      'Parameter "completionSummaryFile" is not valid for wait; use it only with start',
+      { action: "output", id: "tests", until: "exit" },
+      "Unknown process parameter: until",
     ],
   ] as const)("reports how to correct %o", async (params, error) => {
     const tool = captureTool({} as ProcessManager);
@@ -118,10 +89,7 @@ describe("process tool contract", () => {
     ).rejects.toThrow(error);
   });
 
-  it.each([
-    false,
-    true,
-  ])("accepts completion summaries with defaultWait=%s", async (defaultWait) => {
+  it("accepts completion summaries", async () => {
     const interactiveManager = {
       start: vi.fn(() => ({
         id: "proc_1",
@@ -137,7 +105,7 @@ describe("process tool contract", () => {
         logFile: "/tmp/proc_1.log",
       })),
     } as unknown as ProcessManager;
-    const interactive = captureTool(interactiveManager, defaultWait);
+    const interactive = captureTool(interactiveManager);
     const params = {
       action: "start",
       name: "tests",
@@ -193,54 +161,6 @@ describe("process tool contract", () => {
     ).rejects.toThrow("Unknown process parameter: injected");
     expect(manager.start).not.toHaveBeenCalled();
     expect(manager.list).not.toHaveBeenCalled();
-  });
-
-  it("keeps wait parameters consistent with the requested condition", async () => {
-    const manager = {
-      resolve: vi.fn(() => ({ ok: true, info: { id: "proc_1" } })),
-      waitFor: vi.fn(async () => ({
-        reason: "timeout",
-        info: {
-          id: "proc_1",
-          name: "server",
-          command: "pnpm dev",
-          status: "running",
-          startTime: Date.now(),
-          endTime: null,
-          exitCode: null,
-          success: null,
-        },
-        recentOutput: [],
-      })),
-    } as unknown as ProcessManager;
-    const tool = captureTool(manager, true);
-    const call = (params: Record<string, unknown>) =>
-      tool.execute("call", params, undefined, undefined, {
-        cwd: process.cwd(),
-      });
-
-    await expect(call({ action: "wait" })).rejects.toThrow(
-      "Missing required parameter: id",
-    );
-    await expect(
-      call({ action: "wait", id: "server", until: "output" }),
-    ).rejects.toThrow("Missing required parameter: pattern");
-    await expect(
-      call({ action: "wait", id: "server", pattern: "ready" }),
-    ).rejects.toThrow('Parameter "pattern" requires until="output"');
-    await expect(
-      call({ action: "wait", id: "server", timeoutSeconds: 4000 }),
-    ).rejects.toThrow('Parameter "timeoutSeconds"');
-    await expect(call({ action: "output", pattern: "ready" })).rejects.toThrow(
-      'Parameter "pattern" is not valid for output',
-    );
-    expect(manager.waitFor).not.toHaveBeenCalled();
-
-    await call({ action: "wait", id: "server", timeoutSeconds: 5 });
-    expect(manager.waitFor).toHaveBeenCalledWith(
-      "proc_1",
-      expect.objectContaining({ until: "exit", timeoutMs: 5000 }),
-    );
   });
 
   it("throws for operational failures so Pi marks the result as an error", async () => {

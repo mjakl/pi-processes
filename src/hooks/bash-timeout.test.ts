@@ -104,7 +104,12 @@ describe("setupBashTimeout", () => {
     expect(event.input).not.toHaveProperty("timeout");
   });
 
-  it("routes a timed-out command to the process tool", async () => {
+  it.each([
+    "tui",
+    "rpc",
+    "print",
+    "json",
+  ] as const)("routes a timed-out command to the process tool in %s", async (mode) => {
     const { call } = setupHarness(300);
 
     await call("tool_call", {
@@ -112,35 +117,13 @@ describe("setupBashTimeout", () => {
       toolName: "bash",
       input: {},
     });
-    const result = (await call("tool_result", timedOut(300))) as {
+    const result = (await call("tool_result", timedOut(300), mode)) as {
       content: Array<{ type: string; text: string }>;
     };
 
     expect(result.content[0].text).toContain("Command timed out after 300");
     expect(result.content[0].text).toContain('action: "start"');
-    expect(result.content[0].text).toContain(
-      "notifies the agent automatically",
-    );
-  });
-
-  it("points non-interactive timeouts at process wait", async () => {
-    const { call } = setupHarness(300);
-
-    await call("tool_call", {
-      toolCallId: "injected",
-      toolName: "bash",
-      input: {},
-    });
-    const result = (await call("tool_result", timedOut(300), "json")) as {
-      content: Array<{ type: string; text: string }>;
-    };
-
-    expect(result.content[0].text).toContain(
-      "use process wait for required results",
-    );
-    expect(result.content[0].text).not.toContain(
-      "notifies the agent automatically",
-    );
+    expect(result.content[0].text).toContain("automatic exit report");
   });
 
   it("leaves other bash failures untouched", async () => {

@@ -1,4 +1,4 @@
-Run through all steps without waiting for confirmation. Keep messages short.
+Use the process tool to start each job once. Keep messages short. End your turn after step 5; report automatic exits without polling or stopping the remaining jobs before I confirm.
 
 1. Start `./test/test-output.sh` as a background process named `stream`.
 2. Start `./test/test-exit-success.sh 2` as a background process named `success`.

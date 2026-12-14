@@ -11,23 +11,17 @@ import type { ProcessesDetails } from "../constants";
 import type { ProcessManager } from "../manager";
 import { formatTimestamp, sanitizeLine } from "../utils";
 import { executeAction } from "./actions";
-import { DEFAULT_WAIT_SECONDS, MAX_WAIT_SECONDS } from "./actions/wait";
 import { getPromptGuidelines } from "./guidelines";
 import { ToolBody, ToolCallHeader, ToolFooter } from "./tool-rendering";
 
-const PROCESS_ACTIONS = ["start", "wait", "output", "kill"] as const;
-const WAIT_UNTIL = ["exit", "output"] as const;
+const PROCESS_ACTIONS = ["start", "output", "kill"] as const;
 
 type ProcessAction = (typeof PROCESS_ACTIONS)[number];
-type WaitUntilParam = (typeof WAIT_UNTIL)[number];
 interface ProcessesParamsType {
   action: ProcessAction;
   command?: string;
   name?: string;
   id?: string;
-  until?: WaitUntilParam;
-  pattern?: string;
-  timeoutSeconds?: number;
   completionSummaryFile?: string;
 }
 
@@ -35,7 +29,6 @@ type OptionalParam = Exclude<keyof ProcessesParamsType, "action">;
 
 const ALLOWED_PARAMS: Record<ProcessAction, ReadonlySet<OptionalParam>> = {
   start: new Set(["command", "name", "completionSummaryFile"]),
-  wait: new Set(["id", "until", "pattern", "timeoutSeconds"]),
   output: new Set(["id"]),
   kill: new Set(["id"]),
 };
@@ -43,15 +36,12 @@ const OPTIONAL_PARAMS: OptionalParam[] = [
   "command",
   "name",
   "id",
-  "until",
-  "pattern",
-  "timeoutSeconds",
   "completionSummaryFile",
 ];
 
 function createProcessesParams() {
   const actionDescription =
-    "start: launch; wait: block; output: read recent output; kill: stop (SIGTERM then SIGKILL).";
+    "start: launch; output: read recent output; kill: stop (SIGTERM then SIGKILL).";
 
   return Type.Object(
     {
@@ -72,33 +62,11 @@ function createProcessesParams() {
       ),
       id: Type.Optional(
         Type.String({
-          description: "For wait/output/kill (required): exact ID or name.",
+          description: "For output/kill (required): exact ID or name.",
           minLength: 1,
           maxLength: 120,
         }),
       ),
-      until: Type.Optional(
-        StringEnum(WAIT_UNTIL, {
-          description:
-            "For wait: stop waiting on exit (default) or matching output.",
-        }),
-      ),
-      pattern: Type.Optional(
-        Type.String({
-          description:
-            "For wait until='output' (required): case-insensitive substring.",
-          minLength: 1,
-          maxLength: 200,
-        }),
-      ),
-      timeoutSeconds: Type.Optional(
-        Type.Integer({
-          description: `For wait: seconds to block (default ${DEFAULT_WAIT_SECONDS}).`,
-          minimum: 1,
-          maximum: MAX_WAIT_SECONDS,
-        }),
-      ),
-
       completionSummaryFile: Type.Optional(
         Type.String({
           description:
@@ -143,50 +111,15 @@ function validateParams(params: ProcessesParamsType): void {
   validateOptionalText(params.name, "name", 120);
   validateOptionalText(params.command, "command", 20_000);
   validateOptionalText(params.id, "id", 120);
-  validateOptionalText(params.pattern, "pattern", 200);
   validateOptionalString(params.completionSummaryFile, "completionSummaryFile");
-  if (params.until !== undefined && !WAIT_UNTIL.includes(params.until)) {
-    throw new Error('Parameter "until" must be "exit" or "output"');
-  }
-  validateSeconds(params.timeoutSeconds, "timeoutSeconds", MAX_WAIT_SECONDS);
   if (params.action === "start") {
     requireText(params.name, "name");
     requireText(params.command, "command");
     if (params.completionSummaryFile !== undefined) {
       requireText(params.completionSummaryFile, "completionSummaryFile");
     }
-  }
-  if (params.action === "wait") {
-    if (params.until === "output") {
-      requireText(params.pattern, "pattern");
-    } else if (params.pattern !== undefined) {
-      throw new Error('Parameter "pattern" requires until="output"');
-    }
-  }
-  if (
-    params.action === "wait" ||
-    params.action === "output" ||
-    params.action === "kill"
-  ) {
+  } else {
     requireText(params.id, "id");
-  }
-}
-
-function validateSeconds(
-  value: number | undefined,
-  field: string,
-  maximum: number,
-): void {
-  if (value === undefined) return;
-  if (
-    typeof value !== "number" ||
-    !Number.isInteger(value) ||
-    value < 1 ||
-    value > maximum
-  ) {
-    throw new Error(
-      `Parameter "${field}" must be a whole number of seconds between 1 and ${maximum}`,
-    );
   }
 }
 
@@ -222,20 +155,16 @@ function throwIfAborted(signal?: AbortSignal): void {
   throw error;
 }
 
-export function setupProcessesTools(
-  pi: ExtensionAPI,
-  manager: ProcessManager,
-  options: { defaultWait: boolean } = { defaultWait: false },
-) {
+export function setupProcessesTools(pi: ExtensionAPI, manager: ProcessManager) {
   const ProcessesParams = createProcessesParams();
 
   pi.registerTool<typeof ProcessesParams, ProcessesDetails>({
     name: "process",
     label: "Process",
     description: `Run supervised background processes. Use start for commands that must keep running while you continue (servers, watchers, Pi workers/subagents, or jobs too long to block on); use bash for ordinary commands, builds, tests, and installs. Commands must stay in the foreground: no &, nohup, setsid, or detach flags. Processes stop when the session ends.
-Never poll with output. Use wait for matching output or completion. A wait timeout leaves the process running. ${options.defaultWait ? "Wait for required results before ending this run." : "You are notified on exit; end your turn if no independent work remains."}`,
+Do independent work, then end your turn. The automatic exit report resumes you. Use output only for diagnosis, never to poll. For service readiness, use a short, bounded probe of the actual endpoint, not log text. Stop temporary services with kill, even on failure.`,
     promptSnippet:
-      "Run and supervise servers, watchers, workers, and long jobs with asynchronous notifications or explicit waiting",
+      "Run and supervise servers, watchers, workers, and long jobs with automatic exit reports",
     executionMode: "sequential",
 
     promptGuidelines: getPromptGuidelines(),
@@ -249,8 +178,6 @@ Never poll with output. Use wait for matching output or completion. A wait timeo
         params as ProcessesParamsType,
         manager,
         ctx,
-        signal,
-        options,
       );
       if (!result.details.success) {
         throw new Error(sanitizeLine(result.details.message));
@@ -280,26 +207,8 @@ Never poll with output. Use wait for matching output or completion. A wait timeo
         }
       }
 
-      if (
-        (args.action === "output" ||
-          args.action === "kill" ||
-          args.action === "wait") &&
-        args.id
-      ) {
+      if ((args.action === "output" || args.action === "kill") && args.id) {
         mainArg = args.id;
-      }
-
-      if (args.action === "wait") {
-        optionArgs.push({ label: "until", value: args.until ?? "exit" });
-        if (args.pattern) {
-          optionArgs.push({ label: "pattern", value: args.pattern });
-        }
-        if (args.timeoutSeconds !== undefined) {
-          optionArgs.push({
-            label: "timeout",
-            value: `${args.timeoutSeconds}s`,
-          });
-        }
       }
 
       return new ToolCallHeader(
@@ -359,31 +268,6 @@ Never poll with output. Use wait for matching output or completion. A wait timeo
           value: theme.fg("muted", formatTimestamp(process.startTime)),
           showCollapsed: true,
         });
-      } else if (details.action === "wait" && details.wait) {
-        const wait = details.wait;
-        const tone =
-          wait.reason === "matched"
-            ? "success"
-            : wait.reason === "timeout"
-              ? "warning"
-              : "accent";
-        fields.push({
-          label: "Waited",
-          value: `${theme.fg(tone, wait.reason)} after ${wait.waitedSeconds}s`,
-          showCollapsed: true,
-        });
-        fields.push({
-          label: "Result",
-          value: theme.fg("muted", sanitizeLine(details.message)),
-          showCollapsed: true,
-        });
-        if (wait.line) {
-          fields.push({
-            label: "Match",
-            value: sanitizeLine(wait.line),
-            showCollapsed: true,
-          });
-        }
       } else if (details.action === "output" && Array.isArray(details.output)) {
         fields.push({
           label: "Output",

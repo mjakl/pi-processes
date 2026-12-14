@@ -31,7 +31,6 @@ export function executeStart(
   params: StartParams,
   manager: ProcessManager,
   ctx: ExtensionContext,
-  options: { defaultWait: boolean } = { defaultWait: false },
 ): ExecuteResult {
   if (!params.name?.trim()) {
     return {
@@ -79,9 +78,8 @@ export function executeStart(
     }
 
     const startedAt = formatTimestamp(proc.startTime);
-    const nextStep = options.defaultWait
-      ? "Use process wait for required readiness or completion results before ending this run."
-      : "You will be notified automatically when it ends. Normally, if no independent work remains, give a short status update and end your turn; the process continues in the background. For explicit run-to-completion work, use process wait instead.";
+    const nextStep =
+      "You will be notified automatically on exit. Do independent work, then end your turn. For readiness, probe the actual service with a short timeout. Stop temporary services when done.";
     const message = `Started "${sanitizeLine(proc.name)}" (${proc.id}, PID: ${proc.pid})\nStarted at: ${startedAt}\nLog: ${sanitizeLine(proc.logFile)}\n${nextStep}`;
     return {
       content: [{ type: "text", text: message }],

@@ -8,13 +8,13 @@ The `process` tool is for **LLM use only**, not for users directly. Users can mo
 
 During UI tests that require processes to be running, either give the user a prompt to send to the agent (which will start the processes via the `process` tool), or use tmux to drive it programmatically. Never instruct the user to run shell commands manually.
 
-## Waiting behavior
+## Automatic completion
 
-Managed processes continue across agent turns. In long-lived TUI and RPC sessions, normally start a process once, do any independent work, then give a short status update and end the turn. The automatic process-end notification resumes the agent. For server startup, use `process wait` with `until: "output"` and a case-insensitive substring `pattern`.
+Use `process start`, `output`, and `kill` only. In every mode start a job once, do independent work, then give a short status update and end your turn. The automatic exit report resumes you with the outcome. Use `output` for diagnosis, never to poll.
 
-Do not poll with repeated `process output` calls. `process wait` is available in every mode. Use it for explicit run-to-completion work or when required results must be obtained before the run ends, including print and JSON runs. A wait timeout leaves the process running; wait again if the result is still required. Keep each wait within the available execution time, including any caller inactivity limit.
+Probe the actual service for readiness with a short, bounded request (for example an HTTP health check), not a log match. Stop temporary services with `kill` after tests, including on failure. Only leave services running in a durable session; shutdown stops managed groups.
 
-Wait for required results, not every process's natural exit. For a temporary dev server, wait for readiness, run and wait for tests, then stop the server. Services intended to keep running need a long-lived owning session; session shutdown still stops managed processes.
+TUI, web-pi SDK and ordinary RPC sessions settle asynchronously. Print, JSON and RPC workers launched with `PI_PROCESSES_ONE_SHOT=1` hold for the next report for at most nine minutes total per prompt. Caller inactivity and wall-clock limits may end a run earlier; allow for silent time and cleanup. Report incomplete work on timeout rather than restarting it.
 
 ## Interception scope
 
