@@ -19,7 +19,7 @@ export function setupProcessEndHook(pi: ExtensionAPI, manager: ProcessManager) {
     if (
       mode === "print" ||
       mode === "json" ||
-      (mode === "rpc" && process.env.PI_PROCESSES_ONE_SHOT === "1")
+      (mode === "rpc" && /^[1-9]\d*$/.test(process.env.PI_SUBAGENT_DEPTH ?? ""))
     ) {
       oneShot ??= setupSettlement(pi, manager, active);
     }

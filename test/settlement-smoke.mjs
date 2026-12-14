@@ -13,7 +13,7 @@ const provider = fileURLToPath(
   new URL("scripted-provider.mjs", import.meta.url),
 );
 
-async function run(mode, scenario) {
+async function run(mode, scenario, depth) {
   const dir = mkdtempSync(join(tmpdir(), "pi-settlement-"));
   const rpc = mode === "rpc";
   const cwd = join(dir, "project");
@@ -45,7 +45,7 @@ async function run(mode, scenario) {
         PI_OFFLINE: "1",
         PI_TELEMETRY: "0",
         SMOKE_CASE: scenario,
-        ...(rpc && scenario !== "durable" && { PI_PROCESSES_ONE_SHOT: "1" }),
+        ...(depth !== undefined && { PI_SUBAGENT_DEPTH: depth }),
       },
     },
   );
@@ -130,7 +130,7 @@ async function run(mode, scenario) {
       assert.throws(() => process.kill(-pid, 0), { code: "ESRCH" });
     }
     console.log(
-      `Pi ${mode}: ${scenario} passed${abortTime === undefined ? "" : ` (${abortTime}ms abort)`}`,
+      `Pi ${mode}${depth ? ` depth ${depth}` : ""}: ${scenario} passed${abortTime === undefined ? "" : ` (${abortTime}ms abort)`}`,
     );
   } finally {
     clearTimeout(timer);
@@ -139,9 +139,8 @@ async function run(mode, scenario) {
   }
 }
 
-for (const mode of ["text", "json", "rpc"]) await run(mode, "multiple");
-await run("rpc", "retry");
-await run("rpc", "queued");
-await run("rpc", "abort");
-await run("rpc", "terminate");
+for (const mode of ["text", "json"]) await run(mode, "multiple");
+for (const scenario of ["multiple", "retry", "queued", "abort", "terminate"])
+  await run("rpc", scenario, "1");
+await run("rpc", "multiple", "2");
 await run("rpc", "durable");

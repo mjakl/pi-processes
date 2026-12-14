@@ -13,7 +13,7 @@ The script installs the npm tarball and each exact host with a generated lockfil
 
 ## Automatic delivery and cancellation
 
-`node test/settlement-smoke.mjs` runs just the offline CLI checks against the installed Pi and this checkout. The packaged smoke runs the same checks against both tarball installs. The fixture uses an isolated home, no credentials, and a scripted local provider. It starts real gated jobs through the tool: the slower job cannot finish until the agent has seen the first failure and its summary. Print, JSON and marked RPC must deliver each result once; ordinary RPC must settle before the job exits and resume afterward. Marked RPC also exercises a provider retry, queued follow-up, abort and SIGTERM during the hold, including process-group cleanup.
+`node test/settlement-smoke.mjs` runs just the offline CLI checks against the installed Pi and this checkout. The packaged smoke runs the same checks against both tarball installs. The fixture uses an isolated home, no credentials, and a scripted local provider. It starts real gated jobs through the tool: the slower job cannot finish until the agent has seen the first failure and its summary. Print, JSON and delegated RPC (`PI_SUBAGENT_DEPTH` set to `1` or `2`) must deliver each result once; RPC without depth must settle before the job exits and resume afterward. Delegated RPC also exercises a provider retry, queued follow-up, abort and SIGTERM during the hold, including process-group cleanup.
 
 `pnpm test` also covers pending summaries, disabled tools, shutdown, and the shared deadline using fake timers. For live QA with the extension loaded, send the agent these prompts separately:
 
