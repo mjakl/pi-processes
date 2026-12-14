@@ -14,7 +14,7 @@ Use `process start`, `output`, and `kill` only. In every mode start a job once, 
 
 Probe the actual service for readiness with a short, bounded request (for example an HTTP health check), not a log match. Stop temporary services with `kill` after tests, including on failure. Only leave services running in a durable session; shutdown stops managed groups.
 
-TUI, web-pi SDK and ordinary RPC sessions settle asynchronously. Print, JSON and RPC workers launched with `PI_PROCESSES_ONE_SHOT=1` hold for the next report for at most nine minutes total per prompt. Caller inactivity and wall-clock limits may end a run earlier; allow for silent time and cleanup. Report incomplete work on timeout rather than restarting it.
+TUI, web-pi SDK and ordinary RPC sessions settle asynchronously. Print and JSON runs, plus RPC workers with a positive integer `PI_SUBAGENT_DEPTH`, hold for the next report for at most nine minutes total per prompt. Clear inherited depth only when launching a durable nested RPC session. Caller inactivity and wall-clock limits may end a run earlier; allow for silent time and cleanup. Report incomplete work on timeout rather than restarting it.
 
 ## Interception scope
 

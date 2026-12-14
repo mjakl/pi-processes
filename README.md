@@ -144,7 +144,9 @@ Each `process` call takes **one JSON object**. Supply only fields for the chosen
 Start once, do independent work, then give a short status update and end the turn. Don’t poll `output`. While the tool is active, each natural exit produces one `pi-processes:update` with the outcome and a summary or recent output. A failed job wakes the agent too. Tool-requested stops are silent.
 
 - **Durable:** TUI, web-pi SDK and ordinary RPC sessions settle immediately. A later exit starts or steers a turn.
-- **One-shot:** Print and JSON runs, plus RPC workers launched with `PI_PROCESSES_ONE_SHOT=1`, hold at a successful `agent_end` while a job or its report is outstanding. The first available report releases the hold; `agent_before_settle` delivers ready reports together and requests one continuation. Other jobs can finish on later turns. Pi can still process queued input, retry a failed model request, or cancel the run. The marker is only checked in RPC mode. A launcher such as pi-subagent must set it on the one-shot worker, not globally.
+- **One-shot:** Print and JSON runs always use this mode. RPC workers use it only when Pi Subagent’s `PI_SUBAGENT_DEPTH` is a positive integer. These runs hold at a successful `agent_end` while a job or its report is outstanding. The first available report releases the hold; `agent_before_settle` delivers ready reports together and requests one continuation. Other jobs can finish on later turns. Pi can still process queued input, retry a failed model request, or cancel the run.
+
+If a delegated worker launches a **durable nested RPC** session, clear `PI_SUBAGENT_DEPTH` for that session only. Otherwise it inherits the worker’s depth and runs as one-shot.
 
 A one-shot prompt has **nine minutes of total hold time** across continuations. At the limit the extension requests immediate termination of remaining groups, identifies unfinished jobs or reports, and asks the agent to report incomplete work once. It rejects further starts for that prompt; `output` and `kill` remain available. Cancellation and final settlement also stop leftover groups. Logs remain available until session shutdown.
 

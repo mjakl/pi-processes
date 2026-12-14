@@ -355,8 +355,8 @@ describe("setupProcessEndHook", () => {
   });
 });
 
-function session(mode = "print", marker?: string) {
-  vi.stubEnv("PI_PROCESSES_ONE_SHOT", marker);
+function session(mode = "print", depth?: string) {
+  vi.stubEnv("PI_SUBAGENT_DEPTH", depth);
   const { listener, pi, jobs, hooks, stopAllNow } = setupHarness();
   const controller = new AbortController();
   const ctx = {
@@ -422,11 +422,17 @@ describe("one-shot settlement", () => {
 
   it.each([
     ["rpc", undefined],
+    ["rpc", ""],
+    ["rpc", "0"],
     ["rpc", "true"],
+    ["rpc", "1x"],
+    ["rpc", "1e2"],
+    ["rpc", "-1"],
+    ["rpc", "1.5"],
     ["tui", "1"],
     ["sdk", "1"],
-  ])("keeps %s (marker %s) asynchronous", async (mode, marker) => {
-    const host = session(mode, marker);
+  ])("keeps %s (depth %s) asynchronous", async (mode, depth) => {
+    const host = session(mode, depth);
     expect(host.hooks.has("agent_before_settle")).toBe(false);
     await host.end();
     host.exit();
@@ -439,8 +445,9 @@ describe("one-shot settlement", () => {
     ["json", undefined],
     ["print", "0"],
     ["rpc", "1"],
-  ])("resumes %s on the first failure, then drains simultaneous exits once", async (mode, marker) => {
-    const host = session(mode, marker);
+    ["rpc", "2"],
+  ])("resumes %s (depth %s) on the first failure, then drains simultaneous exits once", async (mode, depth) => {
+    const host = session(mode, depth);
     host.jobs.add("two");
     host.jobs.add("three");
     const held = host.end();
