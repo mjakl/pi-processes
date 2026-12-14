@@ -1,25 +1,29 @@
 # Changelog
 
-## Unreleased
-
-### Breaking changes
-
-- `process` now supports only `start`, `output`, and `kill`. Remove `wait`, `until`, `pattern`, and `timeoutSeconds`. End the turn for an automatic exit report; check readiness with a bounded probe of the actual service and stop temporary services after use.
-- Print and JSON runs, plus RPC workers with a positive integer `PI_SUBAGENT_DEPTH` from Pi Subagent, stay open for the next completion, with a shared nine-minute hold budget per prompt. Timeout requests immediate cleanup and one final report. External inactivity and wall-clock limits still apply. Durable sessions keep asynchronous notifications.
+<a name="unreleased"></a>
 
 ## 4.0.0
 
 ### Breaking changes
 
-- The agent tool now has four actions: `start`, `wait`, `output`, and `kill`. `list`, `logs`, and `clear` are gone. Failed lookups name known records, starts return the log path, and `/ps` still clears finished records with `c`.
-- Replace `readyPattern` / `readyTimeoutSeconds` on start with `wait` using `until: "output"` and `pattern`. There is no asynchronous readiness message. Automatic completion notifications are unchanged.
-- `output` returns the last 100 lines on every call, not the output since a previous read. One bounded plain-text `logFile` replaces the separate stream files, tagged combined log, and rotation cursors. When an append would exceed 5 MiB, the log retains up to 1 MiB of recent history alongside the new output.
+- The `process` tool now supports only `start`, `output`, and `kill`. Remove `wait` calls and their `until`, `pattern`, and `timeoutSeconds` fields. In every mode, start the job once, do independent work, then end the turn. The automatic exit report resumes the agent. Use `output` for diagnosis, not polling.
+- Remove `readyPattern` and `readyTimeoutSeconds` from `start`. There are no readiness notifications. Instead of matching log text, probe the actual service with a short, bounded request. Stop temporary services with `kill` even if startup or testing fails.
+- Print and JSON runs now stay open for the next exit report, as do RPC workers with a positive integer `PI_SUBAGENT_DEPTH` from Pi Subagent. Each prompt has nine minutes of total hold time across all jobs and turns. At the limit, Pi Processes requests immediate termination of remaining groups, reports unfinished work once, and blocks further starts for that prompt. Cancellation also stops remaining groups. Caller inactivity and wall-clock limits can end a run earlier.
+- TUI, web-pi SDK, and ordinary RPC sessions still receive reports asynchronously. Clear inherited `PI_SUBAGENT_DEPTH` only when launching a durable nested RPC session. RPC clients should use `agent_settled`, not `agent_end`, as the final signal.
+- `list`, `logs`, and `clear` are gone. Use the log path returned by `start` and the IDs in failed lookups. In the TUI, use `/ps` to browse processes and `c` to clear finished records.
+- `output` returns a snapshot of the last 100 lines (up to 50 KiB), not the output since a previous read. `details.output` is now an array of lines rather than separate stdout and stderr fields. One plain-text `logFile` replaces the separate stream files and tagged combined log. When an append would exceed 5 MiB, the log retains up to 1 MiB of recent history alongside the new output.
 - `kill` no longer accepts `force`. One call (or one `/ps` `x`) sends `SIGTERM`, then `SIGKILL` to a surviving group after five seconds. The intermediate termination states are gone.
 - The extension no longer parses or blocks detached shell commands. Keep managed commands in the foreground. Removing `unbash` leaves no runtime dependencies beyond the host peers.
 - `~/.pi/agent/extensions/process.json` is no longer read. Output and bash timeout limits are fixed; commands prefer Bash from known system paths, then an executable absolute `$SHELL`, then `/bin/sh`.
 
+### Changed
+
+- Managed commands receive `PI_SESSION_ID`, `PI_SESSION_FILE`, `PI_PROVIDER`, `PI_MODEL`, and `PI_REASONING_LEVEL` from the current Pi context. Unavailable values are omitted rather than inherited from an earlier session.
+- Agent guidance now defaults to `bash` for ordinary builds, tests, and installs. Reserve `process` for work that needs to keep running while the agent continues.
+
 ### Fixed
 
+- When `process` is inactive, the extension skips bash timeout injection, process guidance, and automatic exit reports.
 - Bash timeout results suggest switching to `process` only when the extension supplied that call's 300-second timeout. Explicit agent timeouts keep their original result.
 
 ## 3.0.0
