@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { resolve } from "node:path";
+import { mock } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import {
   createAgentSessionFromServices,
@@ -21,27 +22,13 @@ const version = process.argv[2];
 const cwd = resolve("project");
 const agentDir = getAgentDir();
 const archiveExtension = resolve("node_modules/@mjakl/pi-processes");
-// Observe the production default through Pi, then shorten only the probe's
-// wall-clock wait. The real bash tool still has to time out and emit its result.
-const accelerator = resolve("timeout-probe.ts");
-writeFileSync(
-  accelerator,
-  `export default function(pi) {
-  pi.on('tool_call', event => {
-    if (event.toolName === 'bash' && event.input.command === 'exec sleep 9') {
-      if (event.input.timeout !== 300) throw new Error('Expected injected 300s default');
-      event.input.timeout = 1;
-    }
-  });
-}`,
-);
 const runtime = await createAgentSessionRuntime(
   async ({ sessionManager }) => {
     const services = await createAgentSessionServices({
       cwd,
       agentDir,
       resourceLoaderOptions: {
-        additionalExtensionPaths: [archiveExtension, accelerator],
+        additionalExtensionPaths: [archiveExtension],
       },
     });
     assert.deepEqual(services.resourceLoader.getExtensions().errors, []);
@@ -96,10 +83,30 @@ try {
     onError: (error) => extensionErrors.push(error),
   });
 
-  const timedOut = await call("bash", { command: "exec sleep 9" });
-  assert.equal(timedOut.isError, true, resultText(timedOut));
-  assert.match(resultText(timedOut), /Command timed out after 1 seconds/);
-  assert.match(resultText(timedOut), /start it with the process tool instead/);
+  const printed = await call("bash", {
+    command: "echo 'Command timed out after 300 seconds'; exit 7",
+  });
+  assert.equal(printed.isError, true);
+  assert.equal(printed.result.structuredContent?.exit_code, 7);
+  assert.match(resultText(printed), /Command timed out after 300 seconds/);
+  assert.doesNotMatch(
+    resultText(printed),
+    /start it with the process tool instead/,
+  );
+
+  // Shorten the actual wait, not the injected value or Pi's timeout footer.
+  const schedule = globalThis.setTimeout;
+  const timer = mock.method(globalThis, "setTimeout", (fn, ms, ...args) =>
+    schedule(fn, ms === 300_000 ? 1000 : ms, ...args),
+  );
+  try {
+    const timedOut = await call("bash", { command: "exec sleep 9" });
+    assert.equal(timedOut.isError, true, resultText(timedOut));
+    assert.match(resultText(timedOut), /Command timed out after 300 seconds/);
+    assert.match(resultText(timedOut), /start it with the process tool instead/);
+  } finally {
+    timer.mock.restore();
+  }
 
   const explicit = await call("bash", { command: "exec sleep 8", timeout: 1 });
   assert.equal(explicit.isError, true, resultText(explicit));
