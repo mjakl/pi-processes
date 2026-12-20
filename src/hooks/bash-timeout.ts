@@ -10,7 +10,10 @@
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
-const TIMEOUT_MESSAGE = /Command timed out after (\d+) seconds/;
+// Pi emits the status alone or after a blank line. Newer hosts may also
+// report that the shell exited before its descendants stopped writing.
+const TIMEOUT_FOOTER =
+  /(?:^|\n\n)Command timed out after (\d+(?:\.\d+)?) seconds(?:\. The shell exited with code \d+ after \d+(?:\.\d+)? seconds, but background processes it started kept writing output until the timeout\.)?$/;
 
 export function setupBashTimeout(pi: ExtensionAPI, timeoutSeconds = 300) {
   const injected = new Set<string>();
@@ -38,9 +41,22 @@ export function setupBashTimeout(pi: ExtensionAPI, timeoutSeconds = 300) {
       return;
     if (!pi.getActiveTools().includes("process")) return;
 
-    const content = event.content;
+    // A nonzero exit is also an error. Replacing its content would discard
+    // the structured result that codemode needs, even if stdout looks like a timeout.
+    const { content, structuredContent } = event;
+    if (
+      structuredContent &&
+      typeof structuredContent === "object" &&
+      "exit_code" in structuredContent
+    )
+      return;
+
     const last = content.at(-1);
-    if (last?.type !== "text" || !TIMEOUT_MESSAGE.test(last.text)) return;
+    if (
+      last?.type !== "text" ||
+      TIMEOUT_FOOTER.exec(last.text)?.[1] !== String(timeoutSeconds)
+    )
+      return;
 
     return {
       content: [

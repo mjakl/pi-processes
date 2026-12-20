@@ -9,7 +9,7 @@ npm view @earendil-works/pi-coding-agent dist-tags.latest
 bash test/pi-host-smoke.sh 1.10.0
 ```
 
-The script installs the npm tarball and each exact host with a generated lockfile and `npm ci` in separate temporary homes. It checks the three process actions, shutdown of a live group and removal of its log. A test hook verifies the injected bash timeout is 300 seconds, then shortens the probe to one second; only the injected timeout gets the routing hint. Registry access is needed for installation only.
+The script installs the npm tarball and each exact host with a generated lockfile and `npm ci` in separate temporary homes. It checks the three process actions, shutdown of a live group and removal of its log. The probe shortens the 300-second timer to one second without changing Pi’s timeout status. Only the injected timeout gets the routing hint; a command printing that status and exiting 7 keeps its structured exit code. Registry access is needed for installation only.
 
 ## Automatic delivery and cancellation
 

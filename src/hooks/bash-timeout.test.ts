@@ -81,18 +81,18 @@ describe("setupBashTimeout", () => {
     expect(event).toEqual(timedOut(300));
   });
 
-  it("keeps a timeout the agent chose itself", async () => {
+  it.each([300, 1200])("keeps an explicit %is timeout", async (timeout) => {
     const { call } = setupHarness(300);
     const event = {
       toolCallId: "injected",
       toolName: "bash",
-      input: { command: "pnpm build", timeout: 1200 },
+      input: { command: "pnpm build", timeout },
     };
 
     await call("tool_call", event);
 
-    expect(event.input.timeout).toBe(1200);
-    expect(await call("tool_result", timedOut(1200))).toBeUndefined();
+    expect(event.input.timeout).toBe(timeout);
+    expect(await call("tool_result", timedOut(timeout))).toBeUndefined();
   });
 
   it("ignores other tools", async () => {
@@ -126,17 +126,62 @@ describe("setupBashTimeout", () => {
     expect(result.content[0].text).toContain("automatic exit report");
   });
 
-  it("leaves other bash failures untouched", async () => {
-    const { call } = setupHarness(300);
-
-    const result = await call("tool_result", {
+  async function injectedResult(
+    text: string,
+    structuredContent?: unknown,
+    timeout = 300,
+  ) {
+    const { call } = setupHarness(timeout);
+    await call("tool_call", {
+      toolCallId: "injected",
+      toolName: "bash",
+      input: {},
+    });
+    return call("tool_result", {
       toolCallId: "injected",
       toolName: "bash",
       isError: true,
-      content: [{ type: "text", text: "Command exited with code 1" }],
+      content: [{ type: "text", text }],
+      structuredContent,
     });
+  }
 
+  const status = "Command timed out after 300 seconds";
+  const descendantNote =
+    ". The shell exited with code 7 after 0.2 seconds, but background processes it started kept writing output until the timeout.";
+
+  it.each([
+    [1, "Command timed out after 1 seconds"],
+    [300, `output\n\n${status}${descendantNote}`],
+  ] as const)("recognizes Pi's %is timeout footer", async (timeout, text) => {
+    const result = await injectedResult(text, undefined, timeout);
+    expect(result).toMatchObject({
+      content: [
+        { text: expect.stringContaining(`${text}\n\nIf this command`) },
+      ],
+    });
+  });
+
+  it("leaves a completed command's structured exit intact even with a printed timeout footer", async () => {
+    const result = await injectedResult(status, {
+      exit_code: 7,
+      output: status,
+      truncated: false,
+      wall_time_seconds: 0.1,
+    });
+    // Pi discards structuredContent if a hook returns replacement content alone.
     expect(result).toBeUndefined();
+  });
+
+  it.each([
+    "Command exited with code 1",
+    `${status}\nordinary output\n\nCommand exited with code 7`,
+    `${status}\n\nCommand aborted`,
+    `log: ${status}`,
+    `${status}. The shell exited unexpectedly.`,
+    "Command timed out after 1 seconds",
+  ])("ignores non-injected status or logged text: %s", async (text) => {
+    expect(await injectedResult(text)).toBeUndefined();
   });
 
   it.each([
