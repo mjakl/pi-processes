@@ -13,6 +13,7 @@ interface ProcessUpdateDetails {
   command: string;
   status: "exited" | "killed";
   exitCode: number | null;
+  exitSignal?: NodeJS.Signals;
   success: boolean;
   runtime: string;
 }
@@ -65,7 +66,7 @@ export function setupMessageRenderer(pi: ExtensionAPI) {
 
       const statusText =
         details.status === "killed"
-          ? "terminated"
+          ? `terminated${details.exitSignal ? ` (${sanitizeLine(details.exitSignal)})` : ""}`
           : details.success
             ? "completed"
             : `exited(${details.exitCode ?? "?"})`;

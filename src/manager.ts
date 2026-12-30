@@ -12,18 +12,20 @@ import type {
 } from "./constants";
 import { isProcessAlive, isProcessGroupAlive, killProcessGroup } from "./utils";
 import { spawnCommand } from "./utils/command-executor";
+import { snapshotSummary } from "./utils/completion-report";
 import { ProcessLog, readTail } from "./utils/log-files";
 
 interface ManagedProcess extends ProcessInfo {
   lastSignalSent: NodeJS.Signals | null;
   triggerAgentTurnOnEnd: boolean;
   completionSummaryFile?: string;
+  summaryBeforeStart?: string | null;
   leaderExited: boolean;
   leaderClosed: boolean;
   leaderExitCode: number | null;
   leaderExitSignal: NodeJS.Signals | null;
   logError: boolean;
-  finishKillGrace?: () => void;
+  finishKillGrace?: (reason?: "cancelled") => void;
 }
 
 const MAX_LIVE_PROCESSES = 16;
@@ -91,6 +93,8 @@ export class ProcessManager {
     const killed = Boolean(managed.lastSignalSent || managed.leaderExitSignal);
     managed.endTime = Date.now();
     managed.exitCode = killed ? null : managed.leaderExitCode;
+    managed.exitSignal =
+      managed.leaderExitSignal ?? managed.lastSignalSent ?? undefined;
     managed.success = !killed && managed.leaderExitCode === 0;
     managed.status = killed ? "killed" : "exited";
     const triggerAgentTurn = managed.triggerAgentTurnOnEnd;
@@ -103,6 +107,7 @@ export class ProcessManager {
         ? (this.tail(managed, 20)?.lines ?? null)
         : null,
       completionSummaryFile: managed.completionSummaryFile,
+      summaryBeforeStart: managed.summaryBeforeStart,
     };
     managed.finishKillGrace?.();
     if (![...this.processes.values()].some((p) => p.status === "running"))
@@ -157,6 +162,10 @@ export class ProcessManager {
     const id = `proc_${++this.counter}`;
     const logDir = this.ensureLogDir();
     const log = new ProcessLog(join(logDir, `${id}.log`));
+    // A fast command can replace its report before spawn returns.
+    const summaryBeforeStart = completionSummaryFile
+      ? snapshotSummary(completionSummaryFile)
+      : undefined;
     let child: ReturnType<typeof spawnCommand>;
     try {
       child = spawnCommand(command, cwd, env);
@@ -184,12 +193,22 @@ export class ProcessManager {
       lastSignalSent: null,
       triggerAgentTurnOnEnd: true,
       completionSummaryFile,
+      summaryBeforeStart,
       leaderExited: false,
       leaderClosed: false,
       leaderExitCode: null,
       leaderExitSignal: null,
       logError: false,
     };
+
+    // When jobs overlap, a changed file alone can't identify its writer.
+    if (completionSummaryFile) {
+      for (const other of live) {
+        if (other.completionSummaryFile !== completionSummaryFile) continue;
+        other.summaryBeforeStart = null;
+        managed.summaryBeforeStart = null;
+      }
+    }
 
     const append = (text: string) => {
       if (this.disposed || !text) return;
@@ -275,14 +294,18 @@ export class ProcessManager {
     }
   }
 
-  private waitForClose(managed: ManagedProcess, ms: number): Promise<void> {
-    if (this.disposed || managed.status !== "running") return Promise.resolve();
+  private waitForClose(
+    managed: ManagedProcess,
+    ms: number,
+  ): Promise<"cancelled" | undefined> {
+    if (this.disposed) return Promise.resolve("cancelled");
+    if (managed.status !== "running") return Promise.resolve(undefined);
     // Concurrent kills share one operation, hence one grace timer per group.
     return new Promise((resolve) => {
-      const finish = () => {
+      const finish = (reason?: "cancelled") => {
         clearTimeout(timer);
         managed.finishKillGrace = undefined;
-        resolve();
+        resolve(reason);
       };
       const timer = setTimeout(finish, ms);
       managed.finishKillGrace = finish;
@@ -324,11 +347,11 @@ export class ProcessManager {
         }
       }
       this.finalizeIfGroupEnded(managed);
-      await this.waitForClose(
+      const result = await this.waitForClose(
         managed,
         signal === "SIGTERM" ? (this.options.killGraceMs ?? 5000) : 1000,
       );
-      if (this.disposed) return { ok: false, reason: "cancelled" };
+      if (result === "cancelled") return { ok: false, reason: result };
       this.finalizeIfGroupEnded(managed);
       if (managed.status !== "running")
         return { ok: true, info: this.toProcessInfo(managed) };
@@ -359,6 +382,7 @@ export class ProcessManager {
     for (const p of this.processes.values()) {
       if (p.status !== "running") continue;
       p.triggerAgentTurnOnEnd = false;
+      p.finishKillGrace?.("cancelled");
       if (!this.isManagedGroupAlive(p)) continue;
       try {
         killProcessGroup(p.pid, "SIGKILL");
@@ -379,7 +403,6 @@ export class ProcessManager {
   cleanup(): void {
     if (this.disposed) return;
     this.disposed = true;
-    for (const managed of this.processes.values()) managed.finishKillGrace?.();
     this.stopWatcher();
     this.events.removeAllListeners("event");
     this.stopAllNow();
@@ -405,6 +428,7 @@ export class ProcessManager {
       endTime: managed.endTime,
       status: managed.status,
       exitCode: managed.exitCode,
+      exitSignal: managed.exitSignal,
       success: managed.success,
       logFile: managed.logFile,
     };

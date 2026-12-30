@@ -1,12 +1,38 @@
 // Offline Pi provider used only by settlement-smoke.mjs. A job cannot exit
 // until its gate opens; the slow job requires a continuation from the fast one.
-import { writeFileSync, writeSync } from "node:fs";
+import { existsSync, writeFileSync, writeSync } from "node:fs";
+import { setTimeout as delay } from "node:timers/promises";
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 
 export default function (pi) {
   const scenario = process.env.SMOKE_CASE;
   const cost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
   let calls = 0;
+  if (scenario === "during-kill") {
+    // Don't request a stop until the foreground job has installed its handler.
+    pi.on("tool_call", async (event) => {
+      if (event.toolCallId !== "kill") return;
+      while (!existsSync("armed")) await delay(10);
+      const check = setInterval(() => {
+        if (!existsSync("received-term")) return;
+        clearInterval(check);
+        writeSync(2, "abort-now\n");
+      }, 10);
+    });
+  }
+  if (scenario === "during-other") {
+    pi.registerTool({
+      name: "slow_tool",
+      label: "Slow tool",
+      description: "Deliberately ignores abort",
+      parameters: { type: "object", properties: {} },
+      async execute() {
+        writeSync(2, "abort-now\n");
+        await delay(2000);
+        return { content: [{ type: "text", text: "done" }], details: {} };
+      },
+    });
+  }
   function start(name, script) {
     return {
       type: "toolCall",
@@ -60,7 +86,30 @@ export default function (pi) {
         if (scenario === "multiple")
           content.push(start("fast", "echo findings > summary.txt; exit 7"));
       }
-      const stopReason = calls === 1 ? "toolUse" : "stop";
+      if (scenario === "during-kill" && calls === 1) {
+        content[0].arguments.command = `exec "${process.execPath}" -e '
+          const mark = file => require("node:fs").writeFileSync(file, "");
+          process.on("SIGTERM", () => mark("received-term"));
+          mark("armed");
+          setTimeout(() => {}, 15000);
+        '`;
+      }
+      if (scenario === "during-other" && calls === 1)
+        content[0].arguments.command = "exec sleep 15";
+      if (scenario === "during-kill" && calls === 2)
+        content = [
+          {
+            type: "toolCall",
+            id: "kill",
+            name: "process",
+            arguments: { action: "kill", id: "slow" },
+          },
+        ];
+      if (scenario === "during-other" && calls === 2)
+        content = [
+          { type: "toolCall", id: "other", name: "slow_tool", arguments: {} },
+        ];
+      const stopReason = content[0].type === "toolCall" ? "toolUse" : "stop";
       const stream = createAssistantMessageEventStream();
       const message = {
         role: "assistant",

@@ -141,14 +141,16 @@ Each `process` call takes **one JSON object**. Supply only fields for the chosen
 
 ### Automatic completion
 
-Start once, do independent work, then give a short status update and end the turn. Don’t poll `output`. While the tool is active, each natural exit produces one `pi-processes:update` with the outcome and a summary or recent output. A failed job wakes the agent too. Tool-requested stops are silent.
+Start once, do independent work, then give a short status update and end the turn. Don’t poll `output`. While the tool is active, each natural exit produces one `pi-processes:update` with the outcome and a summary or recent output. A failed job wakes the agent too. Reports include the exit code on failure or the termination signal when known. For progress lines redrawn with carriage returns, the report keeps the last nonblank frame. Tool-requested stops are silent.
 
 - **Durable:** TUI, web-pi SDK and ordinary RPC sessions settle immediately. A later exit starts or steers a turn.
 - **One-shot:** Print and JSON runs always use this mode. RPC workers use it only when Pi Subagent’s `PI_SUBAGENT_DEPTH` is a positive integer. These runs hold at a successful `agent_end` while a job or its report is outstanding. The first available report releases the hold; `agent_before_settle` delivers ready reports together and requests one continuation. Other jobs can finish on later turns. Pi can still process queued input, retry a failed model request, or cancel the run.
 
 If a delegated worker launches a **durable nested RPC** session, clear `PI_SUBAGENT_DEPTH` for that session only. Otherwise it inherits the worker’s depth and runs as one-shot.
 
-A one-shot prompt has **nine minutes of total hold time** across continuations. At the limit the extension requests immediate termination of remaining groups, identifies unfinished jobs or reports, and asks the agent to report incomplete work once. It rejects further starts for that prompt; `output` and `kill` remain available. Cancellation and final settlement also stop leftover groups. Logs remain available until session shutdown.
+A one-shot prompt has **nine minutes of total hold time** across continuations. At the limit the extension requests immediate termination of remaining groups, identifies unfinished jobs or reports, and asks the agent to report incomplete work once. It rejects further starts for that prompt; `output` and `kill` remain available.
+
+Cancelling a one-shot run requests immediate `SIGKILL` for remaining groups, even during a graceful stop or another tool call. Final settlement also stops leftover groups. Cancelling a turn in a durable session does not stop its jobs. Logs remain available until session shutdown.
 
 This is not a wall-clock guarantee. Process logs aren’t RPC activity, and there are no synthetic heartbeats. A caller’s inactivity or overall timeout can terminate the worker earlier. Allow enough time for silent work **and** model turns and cleanup, or use a durable session. RPC owners should use `agent_settled`, not `agent_end`, as the final signal.
 
@@ -158,13 +160,15 @@ Use `bash` for ordinary builds, tests, and installs. Use `process` for a server,
 
 ### Completion summary files
 
-For a noisy job, have the command write a short report before it exits. For example, if the project’s test script accepts a report path:
+For a noisy job, have the command write a short report before it exits. **Use a unique path per run.** For example, if the project’s test script accepts a report path:
 
 ```json
-{"action":"start","name":"browser-tests","command":"./scripts/browser-tests --report browser-summary.txt","completionSummaryFile":"browser-summary.txt"}
+{"action":"start","name":"browser-tests","command":"./scripts/browser-tests --report browser-summary-run-42.txt","completionSummaryFile":"browser-summary-run-42.txt"}
 ```
 
-The file belongs to the caller: Pi neither creates nor deletes it. Each completion report reads it once **after exit**. It must be a regular UTF-8 text file; no JSON schema is required. Pi includes up to **128 sanitized lines**, each at most **512 UTF-8 bytes**. If it omits content, the last line is `... (completion summary content omitted)`. A missing, unreadable, invalid, or empty summary falls back to recent output.
+The file belongs to the caller. Pi checks metadata before launch and reads the report **after exit**; it never creates, truncates or deletes the file. A fresh report replaces recent output even on failure. If the file’s identity, size and modification time are unchanged, or two live jobs share the same path, Pi falls back to recent output. Metadata cannot distinguish changes made by unrelated writers.
+
+Use a regular UTF-8 text file; no JSON schema is required. Pi reads at most the first **128 KiB** and includes up to **128 sanitized lines**, each at most **512 UTF-8 bytes**. If it omits content, the last line is `... (completion summary content omitted)`. A missing, unreadable, empty or invalid UTF-8 report falls back to recent output. Only the bytes read are validated; a character split by the input limit is omitted.
 
 ### Runtime, logs, and limits
 
