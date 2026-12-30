@@ -480,6 +480,52 @@ describe("ProcessManager", () => {
     expect(manager.getOutput(proc.id)?.lines).toEqual(["diagnostic"]);
   });
 
+  it("preserves an external termination signal on the end event", () => {
+    const listener = vi.fn();
+    manager.onEvent(listener);
+    manager.start("tests", "test", process.cwd());
+    children[0].emit("close", null, "SIGINT");
+    expect(listener).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "process_ended",
+        info: expect.objectContaining({
+          status: "killed",
+          exitCode: null,
+          exitSignal: "SIGINT",
+        }),
+      }),
+    );
+  });
+
+  it("allows five seconds of TERM grace for an ordinary stop", async () => {
+    const proc = manager.start("server", "pnpm dev", process.cwd());
+    mocks.isProcessGroupAlive.mockReturnValue(true);
+    const pending = manager.kill(proc.id, true);
+    await vi.advanceTimersByTimeAsync(4999);
+    expect(mocks.killProcessGroup.mock.calls).toEqual([[proc.pid, "SIGTERM"]]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(mocks.killProcessGroup).toHaveBeenLastCalledWith(
+      proc.pid,
+      "SIGKILL",
+    );
+    mocks.isProcessGroupAlive.mockReturnValue(false);
+    children[0].emit("close", null, "SIGKILL");
+    await expect(pending).resolves.toMatchObject({ ok: true });
+  });
+
+  it("interrupts in-flight kill grace immediately even before group close", async () => {
+    const proc = manager.start("server", "pnpm dev", process.cwd());
+    mocks.isProcessGroupAlive.mockReturnValue(true);
+    const pending = manager.kill(proc.id);
+    manager.stopAllNow();
+    expect(mocks.killProcessGroup.mock.calls).toEqual([
+      [proc.pid, "SIGTERM"],
+      [proc.pid, "SIGKILL"],
+    ]);
+    await expect(pending).resolves.toEqual({ ok: false, reason: "cancelled" });
+    expect(vi.getTimerCount()).toBe(1); // Group watcher only; no escalation timers.
+  });
+
   it("cancels the kill grace period on shutdown", async () => {
     const proc = manager.start("server", "pnpm dev", process.cwd());
     mocks.isProcessGroupAlive.mockReturnValue(true);

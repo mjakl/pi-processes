@@ -38,7 +38,7 @@ export class ToolCallHeader implements Component {
 
   invalidate(): void {}
 
-  render(width: number): string[] {
+  render(width: number) {
     const title =
       (this.config.showColon ?? Boolean(this.config.action))
         ? `${this.config.toolName}:`

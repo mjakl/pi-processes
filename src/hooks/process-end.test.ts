@@ -189,6 +189,31 @@ describe("setupProcessEndHook", () => {
     expect(content).not.toContain("x".repeat(501));
   });
 
+  it("reports the termination signal and last meaningful progress frame before clipping", async () => {
+    const { listener, pi } = setupHarness();
+    listener({
+      type: "process_ended",
+      info: endedProcess({
+        status: "killed",
+        exitCode: null,
+        exitSignal: "SIGINT",
+      }),
+      triggerAgentTurn: true,
+      recentOutput: [
+        "ordinary line\r",
+        `${"progress 7%\r".repeat(100)}\x1b[31mConversion failed!\x1b[0m\r\x1b[K  \r`,
+      ],
+    });
+    await vi.waitFor(() => expect(pi.sendMessage).toHaveBeenCalledOnce());
+    const [message] = vi.mocked(pi.sendMessage).mock.calls[0];
+    expect(message.details).toMatchObject({ exitSignal: "SIGINT" });
+    expect(message.content).toContain("was terminated by SIGINT");
+    expect(message.content).toContain(
+      "Recent output:\nordinary line\nConversion failed!\n",
+    );
+    expect(message.content).not.toContain("progress");
+  });
+
   it("replaces recent output with a sanitized completion summary", async () => {
     const dir = mkdtempSync(join(tmpdir(), "pi-process-summary-test-"));
     try {
@@ -208,27 +233,37 @@ describe("setupProcessEndHook", () => {
     }
   });
 
-  it("reads summary contents once without managing the file", async () => {
+  it.each([
+    ["short report", "one read", "one read"],
+    ["giant line", "x".repeat(2 * 1024 * 1024), "x".repeat(512)],
+    ["split UTF-8", `result\n${"a".repeat(128 * 1024 - 9)}🔥tail`, "result"],
+    ["many lines", "finding\n".repeat(100_000), "finding"],
+  ])("bounds the read of the caller-owned file and marks omissions for %s", async (_case, input, firstLine) => {
     const dir = mkdtempSync(join(tmpdir(), "pi-process-summary-test-"));
     try {
-      const summaryFile = join(dir, "summary.txt");
-      writeFileSync(summaryFile, "one read");
+      const path = join(dir, "summary");
+      writeFileSync(path, input);
       const actual =
         await vi.importActual<typeof import("node:fs/promises")>(
           "node:fs/promises",
         );
-      let readFileSpy: ReturnType<typeof vi.spyOn> | undefined;
+      let readSpy: ReturnType<typeof vi.spyOn> | undefined;
       fsMocks.open.mockImplementationOnce(async (path, flags) => {
         const file = await actual.open(path, flags);
-        readFileSpy = vi.spyOn(file, "readFile");
+        readSpy = vi.spyOn(file, "read");
         return file;
       });
-
-      const { content } = await notifyWithSummary(summaryFile);
-
-      expect(content).toContain("Completion summary:\none read");
-      expect(readFileSpy).toHaveBeenCalledOnce();
-      expect(existsSync(summaryFile)).toBe(true);
+      const { content } = await notifyWithSummary(path);
+      expect(readSpy).toHaveBeenCalledOnce();
+      const size = Buffer.byteLength(input);
+      expect(readSpy?.mock.calls[0][2]).toBe(Math.min(size, 128 * 1024));
+      expect(existsSync(path)).toBe(true);
+      expect(content).toContain(`Completion summary:\n${firstLine}\n`);
+      expect(
+        content.match(/completion summary content omitted/g) ?? [],
+      ).toHaveLength(size > 128 * 1024 ? 1 : 0);
+      expect(content).not.toContain("�");
+      expect(content).not.toContain("Recent output:");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -245,10 +280,19 @@ describe("setupProcessEndHook", () => {
         : permissionDenied;
       const invalid = join(dir, "invalid.txt");
       writeFileSync(invalid, Buffer.from([0xc3, 0x28]));
+      const partial = join(dir, "partial.txt");
+      writeFileSync(partial, Buffer.from([0x61, 0xf0, 0x9f]));
       const empty = join(dir, "empty.txt");
       writeFileSync(empty, " \t\n\u001b[31m\u001b[0m\u0007\n");
 
-      const paths = [join(dir, "missing.txt"), unreadable, dir, invalid, empty];
+      const paths = [
+        join(dir, "missing.txt"),
+        unreadable,
+        dir,
+        invalid,
+        partial,
+        empty,
+      ];
       for (const filePath of paths) {
         fsMocks.open.mockClear();
         const { content } = await notifyWithSummary(filePath);
@@ -367,6 +411,7 @@ function session(mode = "print", depth?: string) {
   const emit = (event: string, data: unknown = {}) =>
     hooks.get(event)?.(data, ctx);
   emit("session_start");
+  emit("agent_start");
   jobs.add("job");
   return {
     pi,
@@ -434,11 +479,34 @@ describe("one-shot settlement", () => {
   ])("keeps %s (depth %s) asynchronous", async (mode, depth) => {
     const host = session(mode, depth);
     expect(host.hooks.has("agent_before_settle")).toBe(false);
+    host.controller.abort();
     await host.end();
     host.exit();
     await vi.advanceTimersByTimeAsync(0);
     expect(host.pi.sendMessage).toHaveBeenCalledOnce();
     expect(host.stopAllNow).not.toHaveBeenCalled();
+  });
+
+  it("stops a worker's groups on run abort without waiting for any tool to return", () => {
+    const host = session("rpc", "1");
+    host.jobs.add("another");
+    host.hooks.get("tool_call")?.({ toolName: "other" }, host.ctx);
+    host.controller.abort();
+    expect(host.stopAllNow).toHaveBeenCalledOnce();
+    expect(host.jobs.size).toBe(0);
+    expect(host.boundary()).toBeUndefined();
+  });
+
+  it("detaches old abort signals across continuations and settlement", () => {
+    const host = session();
+    const next = new AbortController();
+    host.ctx.signal = next.signal;
+    host.hooks.get("agent_start")?.({}, host.ctx);
+    host.controller.abort();
+    expect(host.stopAllNow).not.toHaveBeenCalled();
+    host.settle();
+    next.abort();
+    expect(host.stopAllNow).toHaveBeenCalledOnce();
   });
 
   it.each([

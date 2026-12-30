@@ -12,6 +12,7 @@ export interface ProcessInfo {
   endTime: number | null;
   status: ProcessStatus;
   exitCode: number | null;
+  exitSignal?: NodeJS.Signals;
   success: boolean | null; // null if running, true if exit code 0, false otherwise
   logFile: string;
 }
@@ -24,6 +25,7 @@ export type ManagerEvent =
       triggerAgentTurn: boolean;
       recentOutput: string[] | null;
       completionSummaryFile?: string;
+      summaryBeforeStart?: string | null;
     }
   | { type: "processes_changed" };
 

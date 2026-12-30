@@ -63,6 +63,24 @@ function setupSettlement(
   let wake: (() => void) | undefined;
   let remaining = HOLD_MS;
   let canContinue = false;
+  let runSignal: AbortSignal | undefined;
+
+  // RPC disposal awaits the active tool before session_shutdown. Listen to the
+  // whole run, not just process calls: a worker may be killed during that wait.
+  function abortRun() {
+    canContinue = false;
+    manager.stopAllNow();
+    wake?.();
+  }
+
+  function watchRun(signal: AbortSignal | undefined) {
+    if (signal === runSignal) return;
+    runSignal?.removeEventListener("abort", abortRun);
+    runSignal = signal;
+    if (signal?.aborted) abortRun();
+    else signal?.addEventListener("abort", abortRun, { once: true });
+  }
+  pi.on("agent_start", (_, ctx) => watchRun(ctx.signal));
 
   function needsReport() {
     return active() && !ready.length && (pending.size > 0 || live().length > 0);
@@ -120,6 +138,7 @@ function setupSettlement(
   pi.on("agent_end", async (event, ctx) => {
     const last = event.messages.at(-1);
     const signal = ctx.signal;
+    watchRun(signal);
     canContinue =
       last?.role === "assistant" &&
       last.stopReason === "stop" &&
@@ -138,12 +157,10 @@ function setupSettlement(
       const finish = () => {
         clearTimeout(deadline);
         clearInterval(hostCheck);
-        signal.removeEventListener("abort", finish);
         wake = undefined;
         resolve();
       };
       wake = finish;
-      signal.addEventListener("abort", finish, { once: true });
       // Pi has no extension event for changes to its queue or active tools.
       const hostCheck = setInterval(() => {
         if (ctx.hasPendingMessages() || !active()) finish();
@@ -157,7 +174,6 @@ function setupSettlement(
     // race with an overdue timer while other groups are still running.
     if (remaining > 0)
       remaining = Math.max(1, remaining - (performance.now() - start));
-    if (signal.aborted) canContinue = false;
   });
 
   pi.on("agent_before_settle", (event) => {
@@ -172,6 +188,7 @@ function setupSettlement(
   });
 
   function reset() {
+    watchRun(undefined);
     wake?.();
     ready.length = 0;
     pending.clear();
@@ -190,11 +207,13 @@ async function completionMessage({
   info,
   recentOutput,
   completionSummaryFile,
+  summaryBeforeStart,
 }: Ended) {
   const report = await buildCompletionReport(
     info,
     recentOutput,
     completionSummaryFile,
+    summaryBeforeStart,
   ).catch(
     () =>
       `Process ${info.id} finished (${formatStatus(info)}). Completion report unavailable.`,
@@ -209,6 +228,7 @@ async function completionMessage({
       command: info.command,
       status: info.status,
       exitCode: info.exitCode,
+      exitSignal: info.exitSignal,
       success: info.success ?? false,
       runtime: formatRuntime(info.startTime, info.endTime),
     },

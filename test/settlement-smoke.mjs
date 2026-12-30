@@ -5,6 +5,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 const executable = process.argv[2] ?? "pi";
@@ -13,9 +14,26 @@ const provider = fileURLToPath(
   new URL("scripted-provider.mjs", import.meta.url),
 );
 
+// A worker can exit between sending SIGKILL and the OS reaping the job.
+// Require ESRCH, allowing a short scheduling window, not the job's own timeout.
+async function assertGone(pid) {
+  for (let attempt = 0; attempt < 20; attempt++) {
+    try {
+      process.kill(pid, 0);
+    } catch (error) {
+      assert.equal(error.code, "ESRCH");
+      return;
+    }
+    await delay(10);
+  }
+  assert.fail(`PID or process group ${pid} still exists after worker exit`);
+}
+
 async function run(mode, scenario, depth) {
   const dir = mkdtempSync(join(tmpdir(), "pi-settlement-"));
   const rpc = mode === "rpc";
+  const activeTool = scenario === "during-kill" || scenario === "during-other";
+  const terminate = scenario === "terminate" || activeTool;
   const cwd = join(dir, "project");
   mkdirSync(cwd);
   const child = spawn(
@@ -59,6 +77,7 @@ async function run(mode, scenario, depth) {
     settledBeforeAbort = false,
     abortStart,
     abortTime,
+    escalation,
     pid;
   const timer = setTimeout(() => child.kill("SIGTERM"), 10000);
   const force = setTimeout(() => child.kill("SIGKILL"), 12000);
@@ -67,7 +86,9 @@ async function run(mode, scenario, depth) {
       stderr += `${line}\n`;
       if (line === "abort-now") {
         abortStart = Date.now();
-        if (scenario === "terminate") child.kill("SIGTERM");
+        if (activeTool)
+          escalation = setTimeout(() => child.kill("SIGKILL"), 500);
+        if (terminate) child.kill("SIGTERM");
         else send("abort");
       }
     });
@@ -76,7 +97,7 @@ async function run(mode, scenario, depth) {
       if (mode === "text") return;
       const event = JSON.parse(line);
       if (event.type === "tool_execution_end")
-        pid = event.result.details?.process?.pid;
+        pid ??= event.result.details?.process?.pid;
       if (event.type === "agent_settled") {
         settled++;
         if (!abortStart) settledBeforeAbort = true;
@@ -91,10 +112,13 @@ async function run(mode, scenario, depth) {
     });
     if (rpc) send("prompt");
     else child.stdin.end();
-    const [code] = await once(child, "close");
+    const [code, signal] = await once(child, "close");
+    // A non-cooperative tool can outlive the parent's grace. Its worker may
+    // need escalation, but the independent managed group must already be gone.
+    const forced = scenario === "during-other" && signal === "SIGKILL";
     assert.equal(
       code,
-      scenario === "terminate" ? 143 : 0,
+      forced ? null : terminate ? 143 : 0,
       `${stderr}\n${stdout.slice(-1200)}`,
     );
     assert.doesNotMatch(
@@ -120,14 +144,14 @@ async function run(mode, scenario, depth) {
       expected.push("call=3 fast=0 slow=1 summary=false");
     assert.deepEqual(calls, expected, stderr);
     if (mode === "text") assert.equal(stdout.trim(), expected.at(-1));
-    else if (scenario !== "terminate")
-      assert.equal(settled, scenario === "durable" ? 2 : 1);
-    if (scenario === "terminate") abortTime = Date.now() - abortStart;
-    if (scenario === "abort" || scenario === "terminate") {
+    else if (!terminate) assert.equal(settled, scenario === "durable" ? 2 : 1);
+    if (terminate) abortTime = Date.now() - abortStart;
+    if (scenario === "abort" || terminate) {
       assert.equal(settledBeforeAbort, false, "settled before cancellation");
       assert.ok(abortTime < 2000, `RPC abort took ${abortTime}ms`);
       assert.ok(pid);
-      assert.throws(() => process.kill(-pid, 0), { code: "ESRCH" });
+      await Promise.all([child.pid, pid, -pid].map(assertGone));
+      pid = undefined; // No fallback cleanup needed.
     }
     console.log(
       `Pi ${mode}${depth ? ` depth ${depth}` : ""}: ${scenario} passed${abortTime === undefined ? "" : ` (${abortTime}ms abort)`}`,
@@ -135,12 +159,28 @@ async function run(mode, scenario, depth) {
   } finally {
     clearTimeout(timer);
     clearTimeout(force);
+    clearTimeout(escalation);
+    if (pid && (scenario === "abort" || terminate)) {
+      try {
+        process.kill(-pid, "SIGKILL");
+      } catch (error) {
+        if (error.code !== "ESRCH") throw error;
+      }
+    }
     rmSync(dir, { recursive: true, force: true });
   }
 }
 
 for (const mode of ["text", "json"]) await run(mode, "multiple");
-for (const scenario of ["multiple", "retry", "queued", "abort", "terminate"])
+for (const scenario of [
+  "multiple",
+  "retry",
+  "queued",
+  "abort",
+  "terminate",
+  "during-kill",
+  "during-other",
+])
   await run("rpc", scenario, "1");
 await run("rpc", "multiple", "2");
 await run("rpc", "durable");

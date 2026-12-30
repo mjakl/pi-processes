@@ -1,4 +1,10 @@
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -71,6 +77,62 @@ describe("ProcessManager (real processes)", () => {
     }
   });
 
+  it("ignores unchanged summaries but accepts a new report at the same path on failure", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "pi-process-summary-reuse-"));
+    const path = join(cwd, "summary.txt");
+    const manager = new ProcessManager();
+    const reports: string[] = [];
+    try {
+      setupProcessEndHook(
+        {
+          on: vi.fn(),
+          getActiveTools: () => ["process"],
+          sendMessage: (message: { content: string }) =>
+            reports.push(message.content),
+        } as unknown as ExtensionAPI,
+        manager,
+      );
+      writeFileSync(path, "last run passed");
+      manager.start("stale", "echo current failure; exit 7", cwd, path);
+      await vi.waitFor(() => expect(reports).toHaveLength(1));
+      expect(reports[0]).toContain("failed with exit code 7");
+      expect(reports[0]).toContain("Recent output:\ncurrent failure");
+      expect(reports[0]).not.toContain("last run passed");
+      expect(readFileSync(path, "utf8")).toBe("last run passed");
+
+      manager.start(
+        "fresh",
+        "echo noisy; printf 'progress\\rnew findings\\r\\n' > summary.txt; exit 9",
+        cwd,
+        path,
+      );
+      await vi.waitFor(() => expect(reports).toHaveLength(2));
+      expect(reports[1]).toContain("failed with exit code 9");
+      expect(reports[1]).toContain("Completion summary:\nnew findings");
+      expect(reports[1]).not.toContain("Recent output:");
+      // Two overlapping jobs cannot reliably attribute the same report.
+      manager.start(
+        "writer",
+        "echo fresh > summary.txt; echo first",
+        cwd,
+        path,
+      );
+      manager.start("reader", "echo second; exit 1", cwd, path);
+      await vi.waitFor(() => expect(reports).toHaveLength(4));
+      expect(reports.slice(2)).toEqual(
+        expect.arrayContaining([
+          expect.stringContaining("Recent output:\nfirst"),
+          expect.stringContaining("Recent output:\nsecond"),
+        ]),
+      );
+      manager.cleanup();
+      expect(readFileSync(path, "utf8")).toBe("fresh\n");
+    } finally {
+      manager.cleanup();
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
   it("reads a relative completion summary after descendants and logs close", async () => {
     const cwd = mkdtempSync(join(tmpdir(), "pi-process-summary-integration-"));
     const manager = new ProcessManager();
@@ -134,7 +196,7 @@ describe("ProcessManager (real processes)", () => {
       );
       expect(await manager.kill(p.id)).toMatchObject({
         ok: true,
-        info: { status: "killed" },
+        info: { status: "killed", exitSignal: "SIGKILL" },
       });
       expect(manager.getOutput(p.id)?.lines).toContain("ignored");
       expect(events).toContainEqual(
